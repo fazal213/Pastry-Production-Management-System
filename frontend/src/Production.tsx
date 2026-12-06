@@ -8,6 +8,7 @@ import { ErrorBox, Footer, Plus } from './components';
 import type { Production, Recipe } from './types';
 
 // Structure of an editable production row.
+type ArchivedProduction = Production & { deletedAt: string; deletedBy: number; deletionReason: string };
 type Row = {
     id?: number;
     recipeId: number;
@@ -44,10 +45,12 @@ export default function ProductionPage() {
     // Retrieve production records and available recipes.
     const q = useData<Production[]>('/production', []);
     const recipes = useData<Recipe[]>('/recipes', []);
+    const archived = useData<ArchivedProduction[]>('/production/deleted', []);
 
     // Component state.
     const [rows, setRows] = useState<Row[]>([blank()]);
     const [history, setHistory] = useState(false);
+    const [showArchive, setShowArchive] = useState(false);
     const [page, setPage] = useState(1);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -91,23 +94,44 @@ export default function ProductionPage() {
             `Outlet: 0${record.outlet}\n` +
             `Produced: ${record.produced}\n` +
             `Wasted: ${record.wasted}\n\n` +
-            `This action cannot be undone.\n` +
+            `The record will be archived and excluded from reports. It can be restored later.\n` +
             `Any unsaved production changes will be discarded.`
         );
 
         // Stop if the administrator cancels the confirmation.
         if (!confirmed) return;
+        const reason = window.prompt('Why are you removing this entry? (3–240 characters)');
+        if (reason === null) return;
+        if (reason.trim().length < 3 || reason.trim().length > 240) {
+            setError('Enter a deletion reason of 3–240 characters.');
+            return;
+        }
 
         setBusy(true);
         setError('');
 
         try {
-            // Request permanent deletion through the backend API.
-            await api(`/production/${record.id}`, 'DELETE');
+            // Archive the entry; the backend records who removed it and why.
+            await api(`/production/${record.id}`, 'DELETE', { reason: reason.trim() });
 
-            // Reload production records to update the interface.
-            await q.reload();
+            // Refresh active and archived lists.
+            await Promise.all([q.reload(), archived.reload()]);
 
+        } catch (e) {
+            setError((e as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    // Restore an archived entry. A replacement with the same key prevents restoration.
+    async function restoreProduction(record: ArchivedProduction) {
+        if (!window.confirm(`Restore ${record.recipe.name} on ${record.date.slice(0, 10)}? It will be included in reports again.`)) return;
+        setBusy(true);
+        setError('');
+        try {
+            await api(`/production/${record.id}/restore`, 'POST');
+            await Promise.all([q.reload(), archived.reload()]);
         } catch (e) {
             setError((e as Error).message);
         } finally {
@@ -163,7 +187,7 @@ export default function ProductionPage() {
     // Calculate history pagination.
     const pages = Math.max(
         1,
-        Math.ceil(q.data.length / 10)
+        Math.ceil((showArchive ? archived.data.length : q.data.length) / 10)
     );
 
     const current = Math.min(page, pages);
@@ -183,6 +207,7 @@ export default function ProductionPage() {
                     disabled={busy}
                     onClick={() => {
                         setHistory(false);
+                        setShowArchive(false);
                         setRows(s => [...s, blank()]);
                     }}
                 >
@@ -195,19 +220,23 @@ export default function ProductionPage() {
                     className="outline"
                     disabled={busy}
                     onClick={() => {
-                        setHistory(!history);
+                        setHistory(showArchive ? true : !history);
+                        setShowArchive(false);
                         setPage(1);
                         setError('');
                     }}
                 >
-                    {history ? 'Today’s Entries' : 'History'}
+                    {history && !showArchive ? 'Today’s Entries' : 'History'}
                 </button>
 
+                <button className="outline" disabled={busy || archived.loading} onClick={() => {
+                    setHistory(true); setShowArchive(true); setPage(1); setError(''); void archived.reload();
+                }}>Deleted Records</button>
             </div>
 
             {/* Display frontend and backend errors */}
             <ErrorBox
-                error={error || q.error || recipes.error}
+                error={error || q.error || recipes.error || (showArchive ? archived.error : '')}
             />
 
             {/* Production table */}
@@ -226,13 +255,24 @@ export default function ProductionPage() {
                             <th>Wastage Reason</th>
 
                             {/* Deletion is available only in history mode */}
+                            {showArchive && <><th>Deleted at</th><th>Deleted by (ID)</th><th>Deletion reason</th></>}
                             {history && <th>Action</th>}
                         </tr>
                     </thead>
 
                     <tbody>
 
-                        {history ? (
+                        {showArchive ? (
+                            archived.data.slice((current - 1) * 10, current * 10).map(p => (
+                                <tr key={p.id}>
+                                    <td>{p.recipe.name}</td><td>{p.recipeId}</td><td>{p.date.slice(0, 10)}</td>
+                                    <td>{p.outlet}</td><td>{p.produced}</td><td>{p.wasted}</td><td>{p.reason || '—'}</td>
+                                    <td>{new Date(p.deletedAt).toLocaleString('en-LK', { timeZone: 'Asia/Colombo' })}</td>
+                                    <td>{p.deletedBy}</td><td>{p.deletionReason}</td>
+                                    <td><button className="outline" disabled={busy || archived.loading} onClick={() => restoreProduction(p)}>Restore</button></td>
+                                </tr>
+                            ))
+                        ) : history ? (
 
                             // Display saved production history.
                             q.data
@@ -249,6 +289,7 @@ export default function ProductionPage() {
                                                 className="text-link"
                                                 disabled={busy}
                                                 onClick={() => {
+                                                    setShowArchive(false);
                                                     setRows([convert(p)]);
                                                     setHistory(false);
                                                 }}
@@ -398,6 +439,9 @@ export default function ProductionPage() {
 
                         )}
 
+                        {history && !(showArchive ? archived.data.length : q.data.length) && (
+                            <tr><td className="empty" colSpan={showArchive ? 11 : 8}>No {showArchive ? 'deleted' : 'saved'} production records.</td></tr>
+                        )}
                         {/* Add another editable production row */}
                         {!history && (
                             <tr>
@@ -443,8 +487,8 @@ export default function ProductionPage() {
             {/* Instructions and pagination */}
             <Footer
                 note={
-                    history
-                        ? 'Click a product to modify its production details. Use Delete to remove accidental entries.'
+                    showArchive ? 'Deleted records are excluded from reports. Restore to include them again.' : history
+                        ? 'Click a product to modify its production details. Delete archives accidental entries.'
                         : 'Can modify Production details directly by clicking on it, except Recipe ID.'
                 }
                 page={history ? current : 1}

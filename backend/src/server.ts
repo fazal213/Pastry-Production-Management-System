@@ -262,6 +262,19 @@ app.get('/api/auth/google/callback', async (req, res) => {
 // All routes below require a verified session; admin routes also enforce role authorization.
 app.use('/api', auth);
 
+// Write audit entries in the same transaction as the business operation.
+// Pass only explicit safe fields; never pass requests, passwords, tokens or entire users.
+async function audit(tx: Prisma.TransactionClient, req: Request, action: string, entity: string, entityId: number, details: Prisma.InputJsonValue) {
+    const actor = user(req);
+    await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action, entity, entityId, details } });
+}
+app.get('/api/audit-logs', admin, async (req, res) => {
+    const v = z.object({ before: id.optional(), entity: z.enum(['Production', 'Order', 'User', 'Invitation', 'Material', 'Recipe']).optional() }).parse(req.query);
+    const entries = await db.auditLog.findMany({ where: { ...(v.before ? { id: { lt: v.before } } : {}), ...(v.entity ? { entity: v.entity } : {}) }, orderBy: { id: 'desc' }, take: 51 });
+    res.set('Cache-Control', 'no-store').json({ rows: entries.slice(0, 50), next: entries.length > 50 ? entries[49].id : null });
+});
+
+
 // Administrator-only employee management. Return explicit safe fields, never credentials.
 const managedUserSelect = { id: true, name: true, email: true, role: true, outlet: true, isActive: true, createdAt: true, lastLoginAt: true, deactivatedAt: true, googleSub: true } as const;
 const invitationSelect = { id: true, email: true, outlet: true, createdAt: true, expiresAt: true, usedAt: true, revokedAt: true } as const;
@@ -288,6 +301,7 @@ app.patch('/api/users/:id', admin, async (req, res) => {
         } });
         if (!changed.count) return fail(409, 'Account changed. Refresh and retry.');
         if (changedAccess) await tx.passwordReset.updateMany({ where: { userId: key, usedAt: null }, data: { usedAt: new Date() } });
+        await audit(tx, req, 'UPDATE', 'User', key, { before: { name: target.name, outlet: target.outlet, isActive: target.isActive }, after: { name: v.name ?? target.name, outlet: v.outlet ?? target.outlet, isActive: v.isActive ?? target.isActive } });
     });
     res.json({ ok: true });
 });
@@ -306,8 +320,9 @@ app.post('/api/invitations', admin, createAuthLimiter(20), async (req, res) => {
     const data = { tokenHash: digest(code), outlet: v.outlet, expiresAt: new Date(Date.now() + 24 * 3600000), usedAt: null, revokedAt: null, createdAt: new Date() };
     await db.$transaction(async tx => {
         // Reissuing an invitation invalidates its previous code.
-        await tx.invitation.upsert({ where: { email: v.email }, create: { email: v.email, ...data }, update: data });
+        const invitation = await tx.invitation.upsert({ where: { email: v.email }, create: { email: v.email, ...data }, update: data });
         if (await tx.user.findUnique({ where: { email: v.email } })) return fail(409, 'This employee already has an account');
+        await audit(tx, req, 'ISSUE', 'Invitation', invitation.id, { email: v.email, outlet: v.outlet });
     });
     let sent = false;
     if (v.send) {
@@ -320,8 +335,12 @@ app.post('/api/invitations', admin, createAuthLimiter(20), async (req, res) => {
     res.set('Cache-Control', 'no-store').json({ code, sent });
 });
 app.post('/api/invitations/:id/revoke', admin, async (req, res) => {
-    const revoked = await db.invitation.updateMany({ where: { id: id.parse(req.params.id), usedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
-    if (!revoked.count) return fail(409, 'Invitation is no longer pending');
+    const key = id.parse(req.params.id);
+    await db.$transaction(async tx => {
+        const revoked = await tx.invitation.updateMany({ where: { id: key, usedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
+        if (!revoked.count) return fail(409, 'Invitation is no longer pending');
+        await audit(tx, req, 'REVOKE', 'Invitation', key, {});
+    });
     res.json({ ok: true });
 });
 
@@ -391,9 +410,8 @@ app.put('/api/materials', admin, async (req, res) => {
 
         // Delete only materials that passed the dependency check.
         for (const key of v.remove) {
-            await tx.material.delete({
-                where: { id: key }
-            });
+            const removed = await tx.material.delete({ where: { id: key } });
+            await audit(tx, req, 'DELETE', 'Material', key, { name: removed.name, price: String(removed.price), unit: removed.unit });
         }
 
         // Update existing materials or create new materials.
@@ -414,13 +432,13 @@ app.put('/api/materials', admin, async (req, res) => {
                     );
                 }
 
-                await tx.material.update({
-                    where: { id: key },
-                    data
-                });
+                const updated = await tx.material.update({ where: { id: key }, data });
+                if (old && (old.name !== updated.name || String(old.price) !== String(updated.price) || old.unit !== updated.unit))
+                    await audit(tx, req, 'UPDATE', 'Material', key, { before: { name: old.name, price: String(old.price), unit: old.unit }, after: { name: updated.name, price: String(updated.price), unit: updated.unit } });
             } else {
                 // MySQL automatically generates the raw material ID.
-                await tx.material.create({ data });
+                const created = await tx.material.create({ data });
+                await audit(tx, req, 'CREATE', 'Material', created.id, { name: created.name, price: String(created.price), unit: created.unit });
             }
         }
     });
@@ -442,7 +460,9 @@ async function saveRecipe(req: Request, res: Response) {
             if (!m)
                 return fail(400, 'Unknown raw material');
             multiplier(m.unit, i.unit);
-        } return key ? tx.recipe.update({ where: { id: key }, data: { name: v.name, ingredients: { deleteMany: {}, create: v.ingredients } }, ...recipeInclude }) : tx.recipe.create({ data: { name: v.name, ingredients: { create: v.ingredients } }, ...recipeInclude });
+        } const saved = key ? await tx.recipe.update({ where: { id: key }, data: { name: v.name, ingredients: { deleteMany: {}, create: v.ingredients } }, ...recipeInclude }) : await tx.recipe.create({ data: { name: v.name, ingredients: { create: v.ingredients } }, ...recipeInclude });
+        await audit(tx, req, key ? 'UPDATE' : 'CREATE', 'Recipe', saved.id, { name: saved.name, ingredients: saved.ingredients.map(i => ({ materialId: i.materialId, quantity: String(i.quantity), unit: i.unit })) });
+        return saved;
     }); res.json({ ...r, cost: recipeCost(r) });
 }
 app.post('/api/recipes', admin, saveRecipe);
@@ -496,8 +516,9 @@ app.delete('/api/recipes/:id', admin, async (req, res) => {
     }
 
     // Delete the unused recipe and its associated ingredients.
-    await db.recipe.delete({
-        where: { id: recipeId }
+    await db.$transaction(async tx => {
+        const removed = await tx.recipe.delete({ where: { id: recipeId } });
+        await audit(tx, req, 'DELETE', 'Recipe', recipeId, { name: removed.name });
     });
 
     res.json({ ok: true });
@@ -510,9 +531,22 @@ const orderInclude = { items: { include: { recipe: true } } } as const;
 app.get('/api/orders', async (req, res) => { const u = user(req); res.json(await db.order.findMany({ where: u.role === 'CLERK' ? { outlet: u.outlet! } : {}, include: orderInclude, orderBy: [{ date: 'desc' }, { id: 'desc' }], take: 500 })); });
 app.post('/api/orders', async (req, res) => {
     const u = user(req); if (u.role !== 'CLERK' || !u.outlet)
-        return fail(403, 'Clerk access required'); const v = z.object({ items: z.array(z.object({ recipeId: id, quantity: numeric.pipe(z.number().int().positive().max(100000)) })).min(1).max(100) }).refine(v => new Set(v.items.map(i => i.recipeId)).size === v.items.length, 'Duplicate product').parse(req.body); const order = await db.order.create({ data: { outlet: u.outlet, date: date(today()), userId: u.id, items: { create: v.items } }, include: orderInclude }); res.json(order);
+        return fail(403, 'Clerk access required'); const v = z.object({ items: z.array(z.object({ recipeId: id, quantity: numeric.pipe(z.number().int().positive().max(100000)) })).min(1).max(100) }).refine(v => new Set(v.items.map(i => i.recipeId)).size === v.items.length, 'Duplicate product').parse(req.body); const order = await db.$transaction(async tx => { const created = await tx.order.create({ data: { outlet: u.outlet!, date: date(today()), userId: u.id, items: { create: v.items } }, include: orderInclude }); await audit(tx, req, 'CREATE', 'Order', created.id, { outlet: created.outlet, date: created.date.toISOString().slice(0, 10), items: v.items }); return created; }); res.json(order);
 });
-app.patch('/api/orders/:id/status', admin, async (req, res) => { const status = z.enum(['PENDING', 'CONFIRMED', 'DELIVERED', 'CANCELLED']).parse(req.body.status); res.json(await db.order.update({ where: { id: id.parse(req.params.id) }, data: { status }, include: orderInclude })); });
+app.patch('/api/orders/:id/status', admin, async (req, res) => {
+    const status = z.enum(['PENDING', 'CONFIRMED', 'DELIVERED', 'CANCELLED']).parse(req.body.status);
+    const key = id.parse(req.params.id);
+    const order = await db.$transaction(async tx => {
+        const old = await tx.order.findUnique({ where: { id: key } });
+        if (!old) return fail(404, 'Order not found');
+        if (old.status === status) return tx.order.findUniqueOrThrow({ where: { id: key }, include: orderInclude });
+        const changed = await tx.order.updateMany({ where: { id: key, status: old.status }, data: { status } });
+        if (!changed.count) return fail(409, 'Order changed. Refresh and retry.');
+        await audit(tx, req, 'STATUS', 'Order', key, { before: old.status, after: status, outlet: old.outlet });
+        return tx.order.findUniqueOrThrow({ where: { id: key }, include: orderInclude });
+    });
+    res.json(order);
+});
 
 // Existing individual adjusted recipe endpoint
 app.get('/api/orders/:id/adjusted/:recipeId', admin, async (req, res) => {
@@ -556,53 +590,78 @@ app.get('/api/orders/:id/adjusted', admin, async (req, res) => {
 
 
 
-// Production records preserve historical unit cost for accurate wastage reports.
-app.get('/api/production', admin, async (_r, res) => res.json(await db.production.findMany({ include: { recipe: true }, orderBy: { date: 'desc' }, take: 500 })));
+// Production records preserve historical unit cost. Archived records are excluded from all active reads.
+const activeProduction = { deletedAt: null, activeSlot: 1 } as const;
+app.get('/api/production', admin, async (_r, res) => res.json(await db.production.findMany({ where: activeProduction, include: { recipe: true }, orderBy: [{ date: 'desc' }, { id: 'desc' }], take: 500 })));
+app.get('/api/production/deleted', admin, async (_r, res) => res.json(await db.production.findMany({ where: { deletedAt: { not: null } }, include: { recipe: true }, orderBy: [{ deletedAt: 'desc' }, { id: 'desc' }], take: 500 })));
 const productionSchema = z.object({ id: id.optional(), recipeId: id, date: day, outlet: z.coerce.number().int().min(1).max(2), produced: numeric.pipe(z.number().int().min(0).max(1000000)), wasted: numeric.pipe(z.number().int().min(0).max(1000000)), reason: z.string().trim().max(120).optional() }).refine(v => v.wasted <= v.produced, 'Wastage cannot exceed production');
+function productionSnapshot(p: { recipeId: number; date: Date; outlet: number; produced: number; wasted: number; unitCost: { toString(): string } | number; reason?: string | null }) {
+    return { recipeId: p.recipeId, date: p.date.toISOString().slice(0, 10), outlet: p.outlet, produced: p.produced, wasted: p.wasted, unitCost: String(p.unitCost), reason: p.reason ?? null };
+}
 app.put('/api/production', admin, async (req, res) => {
-    const rows = z.array(productionSchema).min(1).max(200).parse(req.body); await db.$transaction(async (tx) => {
+    const rows = z.array(productionSchema).min(1).max(200).parse(req.body);
+    await db.$transaction(async tx => {
         for (const row of rows) {
             const { id: key, ...v } = row;
             const recipe = await tx.recipe.findUnique({ where: { id: v.recipeId }, ...recipeInclude });
-            if (!recipe)
-                return fail(400, 'Unknown recipe');
+            if (!recipe) return fail(400, 'Unknown recipe');
             const old = key ? await tx.production.findUnique({ where: { id: key } }) : null;
+            if (key && (!old || old.deletedAt || old.activeSlot !== 1)) return fail(409, 'Production entry is missing or archived. Refresh and retry.');
             const data = { ...v, date: date(v.date), unitCost: old && old.recipeId === v.recipeId ? old.unitCost : recipeCost(recipe) };
-            if (key)
-                await tx.production.update({ where: { id: key }, data });
-            else
-                await tx.production.create({ data });
+            if (old) {
+                const before = productionSnapshot(old);
+                const after = productionSnapshot({ ...old, ...data });
+                if (JSON.stringify(before) === JSON.stringify(after)) continue;
+                const changed = await tx.production.updateMany({ where: { id: old.id, ...activeProduction }, data });
+                if (!changed.count) return fail(409, 'Production entry changed. Refresh and retry.');
+                const saved = await tx.production.findUniqueOrThrow({ where: { id: old.id } });
+                await audit(tx, req, 'UPDATE', 'Production', old.id, { before, after: productionSnapshot(saved) });
+            } else {
+                const saved = await tx.production.create({ data });
+                await audit(tx, req, 'CREATE', 'Production', saved.id, { after: productionSnapshot(saved) });
+            }
         }
-    }); res.json({ ok: true });
+    }, { isolationLevel: 'Serializable' });
+    res.json({ ok: true });
 });
 
-
-// Allow only administrators to delete accidental production entries.
+// Soft-delete and restore atomically with their audit entry. The nullable unique slot
+// permits a replacement entry while an old row is archived, without losing its history.
 app.delete('/api/production/:id', admin, async (req, res) => {
-
-    const productionId = id.parse(req.params.id);
-
-    // Delete the selected production record.
-    const result = await db.production.deleteMany({
-        where: { id: productionId }
-    });
-
-    // Handle records that no longer exist.
-    if (result.count === 0) {
-        return fail(404, 'Production record no longer exists.');
-    }
-
-    res.json({
-        ok: true,
-        message: 'Production record deleted successfully.'
-    });
+    const key = id.parse(req.params.id);
+    const { reason } = z.object({ reason: z.string().trim().min(3).max(240) }).strict().parse(req.body);
+    await db.$transaction(async tx => {
+        const old = await tx.production.findUnique({ where: { id: key } });
+        if (!old || old.deletedAt || old.activeSlot !== 1) return fail(409, 'Production entry is missing or already archived.');
+        const changed = await tx.production.updateMany({ where: { id: key, ...activeProduction }, data: { deletedAt: new Date(), deletedBy: user(req).id, deletionReason: reason, activeSlot: null } });
+        if (!changed.count) return fail(409, 'Production entry changed. Refresh and retry.');
+        await audit(tx, req, 'ARCHIVE', 'Production', key, { before: productionSnapshot(old), reason });
+    }, { isolationLevel: 'Serializable' });
+    res.json({ ok: true });
 });
-
+app.post('/api/production/:id/restore', admin, async (req, res) => {
+    const key = id.parse(req.params.id);
+    try {
+        await db.$transaction(async tx => {
+            const old = await tx.production.findUnique({ where: { id: key } });
+            if (!old || !old.deletedAt || old.activeSlot !== null) return fail(409, 'Production entry is not archived.');
+            const replacement = await tx.production.findFirst({ where: { recipeId: old.recipeId, date: old.date, outlet: old.outlet, ...activeProduction } });
+            if (replacement) return fail(409, 'Cannot restore: an active entry already exists for this product, date and outlet. Archive the replacement first if appropriate.');
+            const changed = await tx.production.updateMany({ where: { id: key, deletedAt: { not: null }, activeSlot: null }, data: { deletedAt: null, deletedBy: null, deletionReason: null, activeSlot: 1 } });
+            if (!changed.count) return fail(409, 'Production entry changed. Refresh and retry.');
+            await audit(tx, req, 'RESTORE', 'Production', key, { after: productionSnapshot(old), previousDeletionReason: old.deletionReason });
+        }, { isolationLevel: 'Serializable' });
+    } catch (e) {
+        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return fail(409, 'Cannot restore: an active entry already exists for this product, date and outlet. Archive the replacement first if appropriate.');
+        throw e;
+    }
+    res.json({ ok: true });
+});
 
 // Reports sum the selected inclusive date range from stored production records.
 app.get('/api/reports', admin, async (req, res) => {
     const v = z.object({ from: day, to: day }).parse(req.query); if (v.from > v.to)
-        return fail(400, 'Start date must precede end date'); const records = await db.production.findMany({ where: { date: { gte: date(v.from), lte: date(v.to) } }, include: { recipe: true } }); const grouped = new Map<number, {
+        return fail(400, 'Start date must precede end date'); const records = await db.production.findMany({ where: { ...activeProduction, date: { gte: date(v.from), lte: date(v.to) } }, include: { recipe: true } }); const grouped = new Map<number, {
             id: number;
             name: string;
             produced: number;
@@ -623,7 +682,7 @@ app.get('/api/dashboard', async (req, res) => {
     const u = user(req); const d = today(); const orders = await db.order.findMany({ where: u.role === 'CLERK' ? { outlet: u.outlet! } : {}, include: orderInclude, orderBy: { date: 'desc' } }); const result = { today: d, orders }; if (u.role === 'CLERK') {
         res.json(result);
         return;
-    } const [production, materialCount] = await Promise.all([db.production.findMany({ include: { recipe: true }, orderBy: { date: 'asc' } }), db.material.count()]); res.json({ ...result, production, materialCount });
+    } const [production, materialCount] = await Promise.all([db.production.findMany({ where: activeProduction, include: { recipe: true }, orderBy: { date: 'asc' } }), db.material.count()]); res.json({ ...result, production, materialCount });
 });
 // Header search and notification summaries are scoped by the authenticated role and outlet.
 app.get('/api/search', async (req, res) => {
