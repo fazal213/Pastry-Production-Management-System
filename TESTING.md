@@ -33,7 +33,7 @@ Use base URL `http://localhost:5000/api`. Set Origin header `http://localhost:51
 | PUT | /materials | admin: `{ "rows": [{ "name": "Flour", "price": 200, "unit": "KG" }], "remove": [] }` on empty DB |
 | POST | /recipes | admin: `{ "name": "Fish Bun", "ingredients": [{ "materialId": 1, "quantity": 100, "unit": "G" }] }` — use actual IDs |
 | POST | /orders | clerk: `{ "items": [{ "recipeId": 1, "quantity": 7 }] }` — use actual recipe ID |
-| PATCH | /orders/1/status | admin: `{ "status": "CONFIRMED" }` — use actual order ID |
+| PATCH | /orders/1/status | admin: `{ "status": "CONFIRMED", "expectedStatus": "PENDING" }` — use actual order ID |
 | GET | /orders/1/adjusted/1 | admin, actual IDs |
 | PUT | /production | admin: `[{ "recipeId": 1, "date": "2026-12-05", "outlet": 1, "produced": 100, "wasted": 4, "reason": "Burnt Products" }]` |
 | GET | /reports?from=2026-12-01&to=2026-12-31 | admin, computed aggregates |

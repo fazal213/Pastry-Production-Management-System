@@ -15,6 +15,8 @@ import { db } from "./db";
 import { digest, makeToken, hashPassword, verifyPassword } from "./security";
 import { Prisma } from "../generated/prisma/client";
 import { adjustedSnapshot, captureIngredients } from "./order-snapshots";
+import { orderStatuses, statusDecision } from "./order-status";
+
 const app = express();
 const secret = process.env.JWT_SECRET || "";
 if (secret.length < 48 || secret.includes("REPLACE"))
@@ -583,12 +585,10 @@ app.get("/api/audit-logs", admin, async (req, res) => {
     orderBy: { id: "desc" },
     take: 51,
   });
-  res
-    .set("Cache-Control", "no-store")
-    .json({
-      rows: entries.slice(0, 50),
-      next: entries.length > 50 ? entries[49].id : null,
-    });
+  res.set("Cache-Control", "no-store").json({
+    rows: entries.slice(0, 50),
+    next: entries.length > 50 ? entries[49].id : null,
+  });
 });
 
 // Administrator-only employee management. Return explicit safe fields, never credentials.
@@ -1159,34 +1159,95 @@ app.post("/api/orders", async (req, res) => {
   );
   res.json(orderView(order));
 });
+
+// Update an order's status.
+// Only administrators can perform this operation.
 app.patch("/api/orders/:id/status", admin, async (req, res) => {
-  const status = z
-    .enum(["PENDING", "CONFIRMED", "DELIVERED", "CANCELLED"])
-    .parse(req.body.status);
+  // Validate the requested status and the status
+  // originally displayed to the administrator.
+  const { status, expectedStatus } = z
+    .object({
+      status: z.enum(orderStatuses),
+      expectedStatus: z.enum(orderStatuses),
+    })
+    .parse(req.body);
+
   const key = id.parse(req.params.id);
+
+  // Update the order and create its audit log
+  // within a single database transaction.
   const order = await db.$transaction(async (tx) => {
-    const old = await tx.order.findUnique({ where: { id: key } });
-    if (!old) return fail(404, "Order not found");
-    if (old.status === status)
+    const old = await tx.order.findUnique({
+      where: { id: key },
+    });
+
+    // Ensure the requested order exists.
+    if (!old) {
+      return fail(404, "Order not found");
+    }
+
+    // Validate the requested status transition.
+    const decision = statusDecision(old.status, expectedStatus, status);
+
+    // Reject requests from outdated dashboard screens.
+    if (decision === "stale") {
+      return fail(
+        409,
+        "Order status changed. Refresh and review before trying again.",
+      );
+    }
+
+    // Reject invalid status transitions.
+    if (decision === "invalid") {
+      return fail(
+        409,
+        `Cannot change order status from ${old.status} to ${status}.`,
+      );
+    }
+
+    // Do not modify the order or generate an audit
+    // entry when the requested status is unchanged.
+    if (decision === "noop") {
       return tx.order.findUniqueOrThrow({
         where: { id: key },
         include: orderInclude,
       });
+    }
+
+    // Atomic conditional update.
+    // Prevent simultaneous administrator requests
+    // from overwriting each other's changes.
     const changed = await tx.order.updateMany({
-      where: { id: key, status: old.status },
-      data: { status },
+      where: {
+        id: key,
+        status: expectedStatus,
+      },
+      data: {
+        status,
+      },
     });
-    if (!changed.count) return fail(409, "Order changed. Refresh and retry.");
+
+    if (!changed.count) {
+      return fail(
+        409,
+        "Order status changed. Refresh and review before trying again.",
+      );
+    }
+
+    // Record the successful status change.
     await audit(tx, req, "STATUS", "Order", key, {
       before: old.status,
       after: status,
       outlet: old.outlet,
     });
+
+    // Return the updated order.
     return tx.order.findUniqueOrThrow({
       where: { id: key },
       include: orderInclude,
     });
   });
+
   res.json(orderView(order));
 });
 
@@ -1579,16 +1640,14 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   }
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     console.error("Prisma error code:", err.code);
-    res
-      .status(409)
-      .json({
-        error:
-          err.code === "P2002"
-            ? "Duplicate record (only one order per outlet per day; names and products must be unique)."
-            : err.code === "P2003"
-              ? "Record is used by other data and cannot be deleted."
-              : "Database operation could not be completed.",
-      });
+    res.status(409).json({
+      error:
+        err.code === "P2002"
+          ? "Duplicate record (only one order per outlet per day; names and products must be unique)."
+          : err.code === "P2003"
+            ? "Record is used by other data and cannot be deleted."
+            : "Database operation could not be completed.",
+    });
     return;
   }
   console.error(err);

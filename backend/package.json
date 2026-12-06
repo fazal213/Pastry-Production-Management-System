@@ -13,7 +13,7 @@
     "db:deploy": "prisma migrate deploy",
     "user:create": "tsx src/create-user.ts",
     "db:seed": "tsx src/seed.ts",
-    "test": "tsx --test src/security.test.ts src/order-snapshots.test.ts"
+    "test": "tsx --test src/security.test.ts src/order-snapshots.test.ts src/order-status.test.ts"
   },
   "keywords": [],
   "author": "",

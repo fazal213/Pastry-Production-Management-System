@@ -1,10 +1,17 @@
 // Admin and clerk views share the order model; order ownership and duplicate rules are enforced by the API.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, useData, localDay, displayDay, csv, unitName } from './api';
 import { ErrorBox, Footer, Modal, Plus } from './components';
 import type { Order, Recipe, User } from './types';
 const statusClass = (s: string) => s.toLowerCase();
 const titleStatus = (s: string) => s[0] + s.slice(1).toLowerCase();
+// Mirror the server transition rules for the dropdown; the server remains authoritative.
+const nextStatuses: Record<string, readonly string[]> = {
+    PENDING: ['CONFIRMED', 'CANCELLED'],
+    CONFIRMED: ['DELIVERED', 'CANCELLED'],
+    DELIVERED: [],
+    CANCELLED: []
+};
 const note = 'Per day, only one order per outlet. Today’s order is to be delivered tomorrow morning.';
 type Adjusted = {
     recipeId: number;
@@ -22,14 +29,27 @@ type Adjusted = {
         estimatedCost: string;
     }[];
 };
-export function AdminOrders() { const q = useData<Order[]>('/orders', []); const [outlet, setOutlet] = useState(1), [history, setHistory] = useState(false), [page, setPage] = useState(1), [adjusted, setAdjusted] = useState<{ recipe: Adjusted; order: Order } | null>(null), [error, setError] = useState(''), [downloading, setDownloading] = useState(false); const today = q.data.filter(o => o.date.slice(0, 10) === localDay()); const filtered = q.data.filter(o => o.outlet === outlet && (history || o.date.slice(0, 10) === localDay())); const pages = Math.max(1, filtered.length), current = Math.min(page, pages), order = filtered[current - 1]; async function status(id: number, status: string) { try {
-    await api(`/orders/${id}/status`, 'PATCH', { status });
-    await q.reload();
+export function AdminOrders() { const q = useData<Order[]>('/orders', []); const [outlet, setOutlet] = useState(1), [history, setHistory] = useState(false), [page, setPage] = useState(1), [adjusted, setAdjusted] = useState<{ recipe: Adjusted; order: Order } | null>(null), [error, setError] = useState(''), [downloading, setDownloading] = useState(false); const [statusBusy, setStatusBusy] = useState(false); const statusLock = useRef(false); const today = q.data.filter(o => o.date.slice(0, 10) === localDay()); const filtered = q.data.filter(o => o.outlet === outlet && (history || o.date.slice(0, 10) === localDay())); const pages = Math.max(1, filtered.length), current = Math.min(page, pages), order = filtered[current - 1]; async function status(order: Order, target: string) {
+    if (statusLock.current || target === order.status || !nextStatuses[order.status]?.includes(target)) return;
+    const final = target === 'DELIVERED' || target === 'CANCELLED';
+    if (final && !window.confirm(`Mark order #${order.id} as ${titleStatus(target)}? This is a final status and cannot be reversed.`)) return;
+    statusLock.current = true;
+    setStatusBusy(true);
     setError('');
-}
-catch (e) {
-    setError((e as Error).message);
-} } async function generate(order: Order, recipeId: number) { try {
+    try {
+        const updated = await api<Order>(`/orders/${order.id}/status`, 'PATCH', { status: target, expectedStatus: order.status });
+        // Immediately reflect the committed response, even if the subsequent refresh fails.
+        q.setData(orders => orders.map(o => o.id === updated.id ? updated : o));
+        await q.reload();
+    } catch (e) {
+        setError((e as Error).message);
+        // Refresh stale data; do not automatically retry an administrative action.
+        await q.reload();
+    } finally {
+        statusLock.current = false;
+        setStatusBusy(false);
+    }
+} async function generate(order: Order, recipeId: number) { try {
     const recipe = await api<Adjusted>(`/orders/${order.id}/adjusted/${recipeId}`);
     setAdjusted({ recipe, order });
     setError('');
@@ -55,7 +75,7 @@ async function downloadAll(order: Order) {
     } catch (e) { setError((e as Error).message); }
     finally { setDownloading(false); }
 }
-return <><section className="panel summary"><h2>Overall Orders</h2><p className="orange strong">Total Pending Orders</p><b>{today.filter(o => o.status === 'PENDING').length}</b><p className="muted">Today</p></section><section className="panel table-panel"><div className="toolbar"><div className="outlet-tabs">{[1, 2].map(n => <button key={n} className={outlet === n ? 'active' : ''} onClick={() => { setOutlet(n); setPage(1); }}>Order - Outlet 0{n}</button>)}</div><span className="grow"/><button className="primary" disabled={!order || downloading} onClick={() => { if (order) void downloadAll(order); }}>{downloading ? 'Downloading…' : 'Download all adjusted recipes'}</button><button className="outline" onClick={() => { setHistory(!history); setPage(1); }}>{history ? 'Today’s Orders' : 'Order History'}</button></div><ErrorBox error={error || q.error}/><div className="table-scroll"><table><thead><tr><th>Order ID</th><th>Date</th><th>Recipe ID</th><th>Product/ Item</th><th>Quantity</th><th>Adjusted Recipe Download</th><th>Set Status</th></tr></thead><tbody>{order ? order.items.map((item, i) => <tr key={item.recipeId}><td>{i === 0 ? order.id : ''}</td><td>{i === 0 ? displayDay(order.date) : ''}</td><td>{item.recipeId}</td><td>{item.recipe.name}</td><td>{item.quantity}</td><td><button className="text-link" onClick={() => generate(order, item.recipeId)}>generate</button></td><td>{i === 0 && <select className={statusClass(order.status)} value={order.status} onChange={e => status(order.id, e.target.value)}>{['PENDING', 'CONFIRMED', 'DELIVERED', 'CANCELLED'].map(s => <option key={s} value={s}>{titleStatus(s)}</option>)}</select>}</td></tr>) : <tr><td colSpan={7} className="empty">{q.loading ? 'Loading…' : 'No orders for this outlet.'}</td></tr>}</tbody></table></div><Footer note={note} page={current} pages={pages} onPage={setPage}/></section>{adjusted && <Modal title="Generated Adjusted Recipe" onClose={() => setAdjusted(null)}>
+return <><section className="panel summary"><h2>Overall Orders</h2><p className="orange strong">Total Pending Orders</p><b>{today.filter(o => o.status === 'PENDING').length}</b><p className="muted">Today</p></section><section className="panel table-panel"><div className="toolbar"><div className="outlet-tabs">{[1, 2].map(n => <button key={n} className={outlet === n ? 'active' : ''} onClick={() => { setOutlet(n); setPage(1); }}>Order - Outlet 0{n}</button>)}</div><span className="grow"/><button className="primary" disabled={!order || downloading} onClick={() => { if (order) void downloadAll(order); }}>{downloading ? 'Downloading…' : 'Download all adjusted recipes'}</button><button className="outline" onClick={() => { setHistory(!history); setPage(1); }}>{history ? 'Today’s Orders' : 'Order History'}</button></div><ErrorBox error={error || q.error}/><div className="table-scroll"><table><thead><tr><th>Order ID</th><th>Date</th><th>Recipe ID</th><th>Product/ Item</th><th>Quantity</th><th>Adjusted Recipe Download</th><th>Set Status</th></tr></thead><tbody>{order ? order.items.map((item, i) => <tr key={item.recipeId}><td>{i === 0 ? order.id : ''}</td><td>{i === 0 ? displayDay(order.date) : ''}</td><td>{item.recipeId}</td><td>{item.recipe.name}</td><td>{item.quantity}</td><td><button className="text-link" onClick={() => generate(order, item.recipeId)}>generate</button></td><td>{i === 0 && <select aria-label={`Status for order ${order.id}`} className={statusClass(order.status)} value={order.status} disabled={statusBusy || q.loading || !nextStatuses[order.status]?.length} onChange={e => void status(order, e.target.value)}>{[order.status, ...(nextStatuses[order.status] || [])].map(s => <option key={s} value={s}>{titleStatus(s)}</option>)}</select>}</td></tr>) : <tr><td colSpan={7} className="empty">{q.loading ? 'Loading…' : 'No orders for this outlet.'}</td></tr>}</tbody></table></div><Footer note={note} page={current} pages={pages} onPage={setPage}/></section>{adjusted && <Modal title="Generated Adjusted Recipe" onClose={() => setAdjusted(null)}>
     <div className="recipe-header">
         <label className="inline">Recipe ID <input readOnly value={adjusted.recipe.recipeId}/></label>
         <label className="inline">Product <input readOnly value={adjusted.recipe.name}/></label>
