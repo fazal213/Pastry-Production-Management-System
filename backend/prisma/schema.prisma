@@ -15,6 +15,10 @@ enum OrderStatus {
   DELIVERED
   CANCELLED
 }
+enum RecipeSnapshotSource {
+  SUBMITTED
+  MIGRATION
+}
 enum MaterialUnit {
   KG
   LITER
@@ -92,9 +96,26 @@ model OrderItem {
   orderId Int
   recipeId Int
   quantity Int
+  snapshotName String @db.VarChar(120)
+  snapshotCapturedAt DateTime
+  snapshotSource RecipeSnapshotSource
+  ingredientSnapshots OrderIngredientSnapshot[]
   order Order @relation(fields:[orderId],references:[id],onDelete:Cascade)
   recipe Recipe @relation(fields:[recipeId],references:[id],onDelete:Restrict)
   @@unique([orderId,recipeId])
+}
+// Immutable ingredient inputs for the order; deliberately no live material relation.
+model OrderIngredientSnapshot {
+  id Int @id @default(autoincrement())
+  orderItemId Int
+  materialId Int
+  materialName String @db.VarChar(120)
+  quantityPerUnit Decimal @db.Decimal(14,4)
+  ingredientUnit IngredientUnit
+  materialUnit MaterialUnit
+  materialPrice Decimal @db.Decimal(12,2)
+  orderItem OrderItem @relation(fields:[orderItemId],references:[id],onDelete:Cascade)
+  @@unique([orderItemId,materialId])
 }
 model Production {
   id Int @id @default(autoincrement())

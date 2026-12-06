@@ -10,41 +10,67 @@ type Adjusted = {
     recipeId: number;
     name: string;
     quantity: number;
+    snapshotSource: 'SUBMITTED' | 'MIGRATION';
+    snapshotCapturedAt: string;
+    unitCost: string;
+    estimatedCost: string;
     ingredients: {
         id: number;
         name: string;
         quantity: number;
         unit: string;
+        estimatedCost: string;
     }[];
 };
-export function AdminOrders() { const q = useData<Order[]>('/orders', []); const [outlet, setOutlet] = useState(1), [history, setHistory] = useState(false), [page, setPage] = useState(1), [adjusted, setAdjusted] = useState<Adjusted | null>(null), [error, setError] = useState(''), [downloading, setDownloading] = useState(false); const today = q.data.filter(o => o.date.slice(0, 10) === localDay()); const filtered = q.data.filter(o => o.outlet === outlet && (history || o.date.slice(0, 10) === localDay())); const pages = Math.max(1, filtered.length), current = Math.min(page, pages), order = filtered[current - 1]; async function status(id: number, status: string) { try {
+export function AdminOrders() { const q = useData<Order[]>('/orders', []); const [outlet, setOutlet] = useState(1), [history, setHistory] = useState(false), [page, setPage] = useState(1), [adjusted, setAdjusted] = useState<{ recipe: Adjusted; order: Order } | null>(null), [error, setError] = useState(''), [downloading, setDownloading] = useState(false); const today = q.data.filter(o => o.date.slice(0, 10) === localDay()); const filtered = q.data.filter(o => o.outlet === outlet && (history || o.date.slice(0, 10) === localDay())); const pages = Math.max(1, filtered.length), current = Math.min(page, pages), order = filtered[current - 1]; async function status(id: number, status: string) { try {
     await api(`/orders/${id}/status`, 'PATCH', { status });
     await q.reload();
     setError('');
 }
 catch (e) {
     setError((e as Error).message);
-} } async function generate(id: number, recipeId: number) { try {
-    setAdjusted(await api<Adjusted>(`/orders/${id}/adjusted/${recipeId}`));
+} } async function generate(order: Order, recipeId: number) { try {
+    const recipe = await api<Adjusted>(`/orders/${order.id}/adjusted/${recipeId}`);
+    setAdjusted({ recipe, order });
     setError('');
 }
 catch (e) {
     setError((e as Error).message);
 } }
-// Download one CSV containing every product and its adjusted ingredients for this order.
+// Identical snapshot metadata and costs in individual and combined CSV exports.
+const sourceLabel = (r: Adjusted) => r.snapshotSource === 'MIGRATION' ? 'Reconstructed at migration (not original)' : 'Captured at order submission';
+const capturedTime = (r: Adjusted) => new Date(r.snapshotCapturedAt).toLocaleString('en-GB', { timeZone: 'Asia/Colombo' });
+function exportRecipes(order: Order, recipes: Adjusted[], filename: string) {
+    csv(filename, [
+        ['Order ID', 'Outlet', 'Date', 'Recipe ID', 'Product', 'Ordered quantity', 'Snapshot source', 'Captured at (Sri Lanka)', 'RM ID', 'RM Name', 'Quantity needed', 'Unit', 'Ingredient estimated cost (Rs.)', 'Product unit cost (Rs., rounded)', 'Product total estimated cost (Rs.)'],
+        ...recipes.flatMap(r => r.ingredients.map((i, index) => [order.id, order.outlet, displayDay(order.date), r.recipeId, r.name, r.quantity, sourceLabel(r), capturedTime(r), i.id, i.name, Number(i.quantity.toFixed(4)), unitName(i.unit), i.estimatedCost, index === 0 ? r.unitCost : '', index === 0 ? r.estimatedCost : '']))
+    ]);
+}
 async function downloadAll(order: Order) {
     setDownloading(true);
     setError('');
     try {
         const recipes = await api<Adjusted[]>(`/orders/${order.id}/adjusted`);
-        csv(`order-${order.id}-outlet-${order.outlet}-adjusted-recipes`, [
-            ['Order ID', 'Outlet', 'Date', 'Recipe ID', 'Product', 'Ordered quantity', 'RM ID', 'RM Name', 'Quantity needed', 'Unit'],
-            ...recipes.flatMap(r => r.ingredients.map(i => [order.id, order.outlet, displayDay(order.date), r.recipeId, r.name, r.quantity, i.id, i.name, Number(i.quantity.toFixed(4)), unitName(i.unit)]))
-        ]);
+        exportRecipes(order, recipes, `order-${order.id}-outlet-${order.outlet}-adjusted-recipes`);
     } catch (e) { setError((e as Error).message); }
     finally { setDownloading(false); }
 }
-return <><section className="panel summary"><h2>Overall Orders</h2><p className="orange strong">Total Pending Orders</p><b>{today.filter(o => o.status === 'PENDING').length}</b><p className="muted">Today</p></section><section className="panel table-panel"><div className="toolbar"><div className="outlet-tabs">{[1, 2].map(n => <button key={n} className={outlet === n ? 'active' : ''} onClick={() => { setOutlet(n); setPage(1); }}>Order - Outlet 0{n}</button>)}</div><span className="grow"/><button className="primary" disabled={!order || downloading} onClick={() => { if (order) void downloadAll(order); }}>{downloading ? 'Downloading…' : 'Download all adjusted recipes'}</button><button className="outline" onClick={() => { setHistory(!history); setPage(1); }}>{history ? 'Today’s Orders' : 'Order History'}</button></div><ErrorBox error={error || q.error}/><div className="table-scroll"><table><thead><tr><th>Order ID</th><th>Date</th><th>Recipe ID</th><th>Product/ Item</th><th>Quantity</th><th>Adjusted Recipe Download</th><th>Set Status</th></tr></thead><tbody>{order ? order.items.map((item, i) => <tr key={item.recipeId}><td>{i === 0 ? order.id : ''}</td><td>{i === 0 ? displayDay(order.date) : ''}</td><td>{item.recipeId}</td><td>{item.recipe.name}</td><td>{item.quantity}</td><td><button className="text-link" onClick={() => generate(order.id, item.recipeId)}>generate</button></td><td>{i === 0 && <select className={statusClass(order.status)} value={order.status} onChange={e => status(order.id, e.target.value)}>{['PENDING', 'CONFIRMED', 'DELIVERED', 'CANCELLED'].map(s => <option key={s} value={s}>{titleStatus(s)}</option>)}</select>}</td></tr>) : <tr><td colSpan={7} className="empty">{q.loading ? 'Loading…' : 'No orders for this outlet.'}</td></tr>}</tbody></table></div><Footer note={note} page={current} pages={pages} onPage={setPage}/></section>{adjusted && <Modal title="Generated Adjusted Recipe" onClose={() => setAdjusted(null)}><div className="recipe-header"><label className="inline">Recipe ID <input readOnly value={adjusted.recipeId}/></label><label className="inline">Product <input readOnly value={adjusted.name}/></label><label className="inline">Ordered Quantity <input readOnly value={adjusted.quantity}/></label></div><table><thead><tr><th>RM ID</th><th>RM Name</th><th>Quantity needed</th></tr></thead><tbody>{adjusted.ingredients.map(i => <tr key={i.id}><td>{i.id}</td><td>{i.name}</td><td>{Number(i.quantity.toFixed(4))} {unitName(i.unit)}</td></tr>)}</tbody></table><p className="hint modal-note">Based on order quantity of each Product/Item, Recipe gets adjusted.</p><div className="actions"><button className="outline" onClick={() => setAdjusted(null)}>Discard</button><button className="success" onClick={() => csv('adjusted-recipe-' + adjusted.recipeId, [['Recipe ID', 'Product', 'Ordered quantity'], [adjusted.recipeId, adjusted.name, adjusted.quantity], ['RM ID', 'RM Name', 'Quantity', 'Unit'], ...adjusted.ingredients.map(i => [i.id, i.name, i.quantity, unitName(i.unit)])])}>DOWNLOAD</button></div></Modal>}</>; }
+return <><section className="panel summary"><h2>Overall Orders</h2><p className="orange strong">Total Pending Orders</p><b>{today.filter(o => o.status === 'PENDING').length}</b><p className="muted">Today</p></section><section className="panel table-panel"><div className="toolbar"><div className="outlet-tabs">{[1, 2].map(n => <button key={n} className={outlet === n ? 'active' : ''} onClick={() => { setOutlet(n); setPage(1); }}>Order - Outlet 0{n}</button>)}</div><span className="grow"/><button className="primary" disabled={!order || downloading} onClick={() => { if (order) void downloadAll(order); }}>{downloading ? 'Downloading…' : 'Download all adjusted recipes'}</button><button className="outline" onClick={() => { setHistory(!history); setPage(1); }}>{history ? 'Today’s Orders' : 'Order History'}</button></div><ErrorBox error={error || q.error}/><div className="table-scroll"><table><thead><tr><th>Order ID</th><th>Date</th><th>Recipe ID</th><th>Product/ Item</th><th>Quantity</th><th>Adjusted Recipe Download</th><th>Set Status</th></tr></thead><tbody>{order ? order.items.map((item, i) => <tr key={item.recipeId}><td>{i === 0 ? order.id : ''}</td><td>{i === 0 ? displayDay(order.date) : ''}</td><td>{item.recipeId}</td><td>{item.recipe.name}</td><td>{item.quantity}</td><td><button className="text-link" onClick={() => generate(order, item.recipeId)}>generate</button></td><td>{i === 0 && <select className={statusClass(order.status)} value={order.status} onChange={e => status(order.id, e.target.value)}>{['PENDING', 'CONFIRMED', 'DELIVERED', 'CANCELLED'].map(s => <option key={s} value={s}>{titleStatus(s)}</option>)}</select>}</td></tr>) : <tr><td colSpan={7} className="empty">{q.loading ? 'Loading…' : 'No orders for this outlet.'}</td></tr>}</tbody></table></div><Footer note={note} page={current} pages={pages} onPage={setPage}/></section>{adjusted && <Modal title="Generated Adjusted Recipe" onClose={() => setAdjusted(null)}>
+    <div className="recipe-header">
+        <label className="inline">Recipe ID <input readOnly value={adjusted.recipe.recipeId}/></label>
+        <label className="inline">Product <input readOnly value={adjusted.recipe.name}/></label>
+        <label className="inline">Ordered Quantity <input readOnly value={adjusted.recipe.quantity}/></label>
+    </div>
+    <p className={adjusted.recipe.snapshotSource === 'MIGRATION' ? 'orange strong' : 'muted'}>
+        {sourceLabel(adjusted.recipe)} · {capturedTime(adjusted.recipe)} (Sri Lanka)
+    </p>
+    {adjusted.recipe.snapshotSource === 'MIGRATION' && <p className="hint modal-note">The original recipe was not recorded for this older order. These quantities and costs use the catalogue as it was when snapshots were installed, and may differ from the original order.</p>}
+    <div className="table-scroll"><table><thead><tr><th>RM ID</th><th>RM Name</th><th>Quantity needed</th><th>Estimated cost (Rs.)</th></tr></thead>
+    <tbody>{adjusted.recipe.ingredients.map(i => <tr key={i.id}><td>{i.id}</td><td>{i.name}</td><td>{Number(i.quantity.toFixed(4))} {unitName(i.unit)}</td><td>{i.estimatedCost}</td></tr>)}</tbody></table></div>
+    <p>Estimated unit cost (rounded): Rs. {adjusted.recipe.unitCost}</p>
+    <p className="strong">Total estimated ingredient cost: Rs. {adjusted.recipe.estimatedCost}</p>
+    <p className="hint modal-note">Calculated from saved ingredient quantities and prices, not today's catalogue. Totals are rounded after summing exact costs; displayed rounded line costs may differ slightly. This is not actual production expenditure.</p>
+    <div className="actions"><button className="outline" onClick={() => setAdjusted(null)}>Discard</button><button className="success" onClick={() => exportRecipes(adjusted.order, [adjusted.recipe], `order-${adjusted.order.id}-adjusted-recipe-${adjusted.recipe.recipeId}`)}>DOWNLOAD</button></div></Modal>}</>; }
 const emptyItem = () => ({ recipeId: 0, quantity: '' });
 export function ClerkOrders({ user }: {
     user: User;
