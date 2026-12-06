@@ -96,7 +96,7 @@ npm run user:create -- CLERK clerk2@example.com "Office Clerk 2" 2
 Remove-Item Env:NEW_USER_PASSWORD
 ```
 
-Or enable clerk signup by assigning different randomly generated `CLERK1_SIGNUP_CODE` and `CLERK2_SIGNUP_CODE` values in `.env`. Generate each using `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`. Give the appropriate code privately to the clerk, who signs up through the UI. These are reusable outlet invitation codes; rotate or clear them after onboarding and restart the backend. Do not use them as permanent public registration credentials. No frontend role selector can grant administrator privileges.
+Clerks can also register using **User Management → Invite New User** as an administrator. Assign an email and outlet, then send the 24-hour single-use code via SMTP or share it privately. The employee signs up with that email and code, using a password or a matching verified Google account. Reissuing or revoking an invitation invalidates the old code. The former reusable `CLERK1_SIGNUP_CODE` and `CLERK2_SIGNUP_CODE` variables are no longer accepted and may be removed from local `.env`. Existing user accounts and Google links are preserved.
 
 ## 5. Run and check the system
 
@@ -141,7 +141,7 @@ Password login works without Google. The Google buttons stay disabled until conf
 1. Create a Google Cloud project (prefer an organization-controlled account). Configure the OAuth consent screen/Google Auth Platform: Branding, Audience (test users for testing), and Data Access for openid/email/profile.
 2. Create an OAuth client ID of type Web application. Add authorized redirect URI exactly `http://localhost:5173/api/auth/google/callback`. Add authorized JavaScript origin `http://localhost:5173` if requested. For deployment register the HTTPS domain and callback URI separately.
 3. Copy client ID and client secret privately to `.env` as GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET. Restart backend. Add your testing Google accounts to the provider's test user list where required.
-4. Test Google signup with an outlet invitation code, or sign in with password then click your account name in the top bar and select Link Google account. The Google profile must use the same verified email. Then sign out and test Google sign-in.
+4. Test Google signup with a single-use employee invitation code, or sign in with password then click your account name in the top bar and select Link Google account. The Google profile must use the same verified email. Then sign out and test Google sign-in.
 5. Do not commit the Google client secret. Publish/verify the consent screen according to Google's current requirements before enabling for real employees. Production use needs an approved privacy policy and organizational access decisions.
 
 ## 8. Functional design decisions / limitations
@@ -152,7 +152,7 @@ Password login works without Google. The Google buttons stay disabled until conf
 - Ingredient recipe is per unit of finished product. kg/g and liter/ml conversions are applied. Per-unit cost is sum of adjusted raw material prices. Cost is snapshotted when a production record is created and retained when editing the same recipe. Orders use the *current* recipe for adjusted recipes; recipe versioning/order-time ingredient snapshots are not implemented. No inventory stock decrement or requisition workflow was specified in the new screens.
 - Weekly/monthly reports use selected inclusive date range, computed row values and weighted totals; no copied inconsistent screenshot totals. Browser printing supports Save as PDF. CSV downloads for materials/recipes/adjusted recipes. Historical order/production pages currently fetch up to 500 recent records; dashboard aggregates all records. For large deployments use server-side pagination/aggregation.
 - Charts show daily values for selectable recent 7/30-day periods. They refresh on page opening and dashboard every 30 seconds. Clerk confirmation is derived from actual status. The dashboard header search queries authorized orders, recipes and materials; the bell opens current pending orders (administrator) or confirmed/delivered updates (clerk). It does not maintain read/unread state or deliver push notifications. Sidebar routes and page layouts follow references; some responsive behavior and additional fields differ intentionally. Exact pixel matching was not visually tested.
-- Signup is for authorized internal employees, so the screenshot's "30-day free trial" message is replaced by invitation instructions. Forgot/reset screens use the same branding. Settings provides account and Google linking, not user administration. No default admin passwords, no copied business data.
+- Signup is for authorized internal employees, so the screenshot's "30-day free trial" message is replaced by invitation instructions. Forgot/reset screens use the same branding. Settings provides account and Google linking; the administrator-only User Management page manages clerks and invitations. No default admin passwords, no copied business data.
 - Not production-hardened/tested. Before deployment: review security, audit logging, account deactivation, backup/restore, accessibility, database transaction/concurrency tests, dependency audit, rate-limit store and reverse proxy trust settings, HTTPS, secrets management, email and OAuth provider verification. Build a same-origin hosting/reverse-proxy setup serving frontend `dist` and routing `/api` to backend; SPA routes must fallback to index.html. NODE_ENV=production enables Secure cookies; don't enable until HTTPS is configured.
 
 ## 9. Commit only reviewed changes
@@ -170,3 +170,7 @@ git push -u origin feature/fullstack-rajabojun-ui
 ```
 
 Ensure `.env`, generated client, node_modules, dist and any real passwords or private customer data are not staged. Open a GitHub pull request. Review schema and code with collaborators before merging; do not overwrite main. Commit the real generated package-lock.json files after npm install and review.
+
+## User Management upgrade
+
+See `USER-MANAGEMENT.md` for the additive migration, installation and regression tests.

@@ -90,7 +90,7 @@ async function auth(req: Request, res: Response, next: NextFunction) {
         if (typeof p === 'string')
             return fail(401, 'Please sign in');
         const u = await db.user.findUnique({ where: { id: Number(p.sub) } });
-        if (!u || u.tokenVersion !== p.ver || (u.role === 'CLERK' && ![1, 2].includes(u.outlet ?? 0)))
+        if (!u || !u.isActive || u.tokenVersion !== p.ver || (u.role === 'CLERK' && ![1, 2].includes(u.outlet ?? 0)))
             return fail(401, 'Please sign in');
         (req as Authed).user = safeUser(u);
         next();
@@ -105,44 +105,86 @@ function admin(req: Request, _res: Response, next: NextFunction) {
 }
 app.get('/', (_req, res) => res.send('Pastry Management API is running!'));
 app.get('/api/health', async (_r, res) => { await db.$queryRaw`SELECT 1`; res.json({ message: 'Pastry API and database are ready' }); });
+// Invitations are email-bound, expiring and claimed in the same transaction as signup.
+const invitationCode = z.string().regex(/^[a-f0-9]{64}$/, 'Enter a valid employee invitation code');
+async function registerInvited(tokenHash: string, data: { email: string; name: string; passwordHash: string; googleSub?: string }) {
+    return db.$transaction(async tx => {
+        const invite = await tx.invitation.findUnique({ where: { tokenHash } });
+        if (!invite || invite.email !== data.email || ![1, 2].includes(invite.outlet))
+            return fail(403, 'Invalid or expired employee invitation');
+        const claimed = await tx.invitation.updateMany({
+            where: { id: invite.id, tokenHash, usedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
+            data: { usedAt: new Date() }
+        });
+        if (!claimed.count) return fail(403, 'Invalid or expired employee invitation');
+        return tx.user.create({ data: { ...data, role: 'CLERK', outlet: invite.outlet, lastLoginAt: new Date() } });
+    });
+}
+// Record successful login only if the account and its session version are still valid.
+async function loginSession(res: Response, account: { id: number; tokenVersion: number }, remember: boolean) {
+    const updated = await db.user.updateMany({ where: { id: account.id, isActive: true, tokenVersion: account.tokenVersion }, data: { lastLoginAt: new Date() } });
+    if (!updated.count) return fail(401, 'Please sign in again');
+    issue(res, account, remember);
+}
 app.post('/api/auth/login', async (req, res) => {
-    const v = z.object({ email, password: z.string().max(128), remember: z.boolean().default(false) }).parse(req.body); const u = await db.user.findUnique({ where: { email: v.email } }); if (!u || !verifyPassword(v.password, u.passwordHash))
-        return fail(401, 'Invalid email or password'); issue(res, u, v.remember); res.json(safeUser(u));
+    const v = z.object({ email, password: z.string().max(128), remember: z.boolean().default(false) }).parse(req.body);
+    const u = await db.user.findUnique({ where: { email: v.email } });
+    if (!u || !u.isActive || !verifyPassword(v.password, u.passwordHash))
+        return fail(401, 'Invalid email or password');
+    await loginSession(res, u, v.remember);
+    res.json(safeUser(u));
 });
 app.post('/api/auth/signup', async (req, res) => {
-    const v = z.object({ name: z.string().trim().min(1).max(120), email, password, code: z.string().min(1).max(128) }).parse(req.body); const outlet = process.env.CLERK1_SIGNUP_CODE && v.code === process.env.CLERK1_SIGNUP_CODE ? 1 : process.env.CLERK2_SIGNUP_CODE && v.code === process.env.CLERK2_SIGNUP_CODE ? 2 : 0; if (!outlet)
-        return fail(403, 'Invalid invitation code. Contact your administrator.'); const u = await db.user.create({ data: { name: v.name, email: v.email, passwordHash: hashPassword(v.password), role: 'CLERK', outlet } }); issue(res, u, false); res.json(safeUser(u));
+    const v = z.object({ name: z.string().trim().min(1).max(120), email, password, code: invitationCode }).parse(req.body);
+    const u = await registerInvited(digest(v.code), { name: v.name, email: v.email, passwordHash: hashPassword(v.password) });
+    await loginSession(res, u, false);
+    res.json(safeUser(u));
 });
 app.get('/api/auth/me', auth, (req, res) => res.json(user(req)));
 app.post('/api/auth/logout', (_req, res) => { res.clearCookie('pastry_session', cookie); res.json({ ok: true }); });
+// Shared password recovery delivery: never return a reset token to an administrator.
+async function sendEmail(to: string, subject: string, text: string) {
+    if (!process.env.SMTP_HOST) throw new Error('SMTP is not configured');
+    const mail = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: process.env.SMTP_SECURE === 'true', auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
+    await mail.sendMail({ from: process.env.SMTP_FROM, to, subject, text });
+}
+async function sendPasswordReset(u: { id: number; email: string; tokenVersion: number }) {
+    const token = makeToken();
+    // Lock/check the user before creating a token, so deactivation cannot leave a usable token behind.
+    await db.$transaction(async tx => {
+        const active = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM \`User\` WHERE id = ${u.id} AND isActive = TRUE AND tokenVersion = ${u.tokenVersion} FOR UPDATE`;
+        if (!active.length) return fail(409, 'Account is no longer active');
+        await tx.passwordReset.create({ data: { userId: u.id, tokenHash: digest(token), expiresAt: new Date(Date.now() + 30 * 60000) } });
+    });
+    const link = `${origin}/reset-password?token=${token}`;
+    if (!process.env.SMTP_HOST && !secure && process.env.DEV_LOG_RESET_LINK === 'true') {
+        console.log('Development reset link:', link);
+    } else {
+        await sendEmail(u.email, 'Reset your Raja Bojun password', `Use this link within 30 minutes: ${link}`);
+    }
+}
 app.post('/api/auth/forgot', async (req, res) => {
-    const v = z.object({ email }).parse(req.body); const u = await db.user.findUnique({ where: { email: v.email } }); if (u) {
-        const token = makeToken();
-        await db.passwordReset.create({ data: { userId: u.id, tokenHash: digest(token), expiresAt: new Date(Date.now() + 30 * 60000) } });
-        const link = `${origin}/reset-password?token=${token}`;
-        try {
-            if (process.env.SMTP_HOST) {
-                const mail = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: process.env.SMTP_SECURE === 'true', auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
-                await mail.sendMail({ from: process.env.SMTP_FROM, to: u.email, subject: 'Reset your Raja Bojun password', text: `Use this link within 30 minutes: ${link}` });
-            }
-            else if (!secure && process.env.DEV_LOG_RESET_LINK === 'true') {
-                console.log('Development reset link:', link);
-            }
-            else {
-                console.warn('Password reset email not configured');
-            }
-        }
-        catch {
-            console.error('Password reset delivery failed');
-        }
-    } res.json({ message: 'If the account exists, reset instructions will be sent.' });
+    const v = z.object({ email }).parse(req.body);
+    const u = await db.user.findUnique({ where: { email: v.email } });
+    if (u?.isActive) {
+        try { await sendPasswordReset(u); } catch { console.error('Password reset delivery failed'); }
+    }
+    res.json({ message: 'If the account exists, reset instructions will be sent.' });
 });
 app.post('/api/auth/reset', async (req, res) => {
-    const v = z.object({ token: z.string().regex(/^[a-f0-9]{64}$/), password }).parse(req.body); await db.$transaction(async (tx) => {
-        const reset = await tx.passwordReset.findUnique({ where: { tokenHash: digest(v.token) } }); if (!reset || reset.usedAt || reset.expiresAt <= new Date())
-            return fail(400, 'Invalid or expired reset link'); const claimed = await tx.passwordReset.updateMany({ where: { id: reset.id, usedAt: null, expiresAt: { gt: new Date() } }, data: { usedAt: new Date() } }); if (!claimed.count)
-            return fail(400, 'Reset link already used'); await tx.user.update({ where: { id: reset.userId }, data: { passwordHash: hashPassword(v.password), tokenVersion: { increment: 1 } } }); await tx.passwordReset.updateMany({ where: { userId: reset.userId, usedAt: null }, data: { usedAt: new Date() } });
-    }); res.clearCookie('pastry_session', cookie); res.json({ ok: true });
+    const v = z.object({ token: z.string().regex(/^[a-f0-9]{64}$/), password }).parse(req.body);
+    await db.$transaction(async tx => {
+        const reset = await tx.passwordReset.findUnique({ where: { tokenHash: digest(v.token) } });
+        if (!reset || reset.usedAt || reset.expiresAt <= new Date()) return fail(400, 'Invalid or expired reset link');
+        // Lock the user first, consistently with deactivation and reset creation.
+        const active = await tx.user.updateMany({ where: { id: reset.userId, isActive: true }, data: { tokenVersion: { increment: 1 } } });
+        if (!active.count) return fail(400, 'Invalid or expired reset link');
+        const claimed = await tx.passwordReset.updateMany({ where: { id: reset.id, usedAt: null, expiresAt: { gt: new Date() } }, data: { usedAt: new Date() } });
+        if (!claimed.count) return fail(400, 'Reset link already used');
+        await tx.user.update({ where: { id: reset.userId }, data: { passwordHash: hashPassword(v.password) } });
+        await tx.passwordReset.updateMany({ where: { userId: reset.userId, usedAt: null }, data: { usedAt: new Date() } });
+    });
+    res.clearCookie('pastry_session', cookie); res.json({ ok: true });
 });
 // Google OAuth is optional. Clerk signup still requires a valid outlet invitation.
 // State + PKCE prevent request forgery and authorization-code interception.
@@ -156,15 +198,16 @@ async function googleStart(req: Request, res: Response, linkedUser?: Session) {
     const v = z.object({ intent: z.enum(['login', 'signup', 'link']), code: z.string().max(128).optional() }).parse(req.body);
     if (v.intent === 'link' && !linkedUser)
         return fail(401, 'Please sign in');
-    let outlet = 0;
+    let inviteHash: string | undefined;
     if (v.intent === 'signup') {
-        outlet = process.env.CLERK1_SIGNUP_CODE && v.code === process.env.CLERK1_SIGNUP_CODE ? 1 : process.env.CLERK2_SIGNUP_CODE && v.code === process.env.CLERK2_SIGNUP_CODE ? 2 : 0;
-        if (!outlet)
-            return fail(403, 'Enter a valid outlet invitation code');
+        inviteHash = digest(invitationCode.parse(v.code));
+        const invite = await db.invitation.findUnique({ where: { tokenHash: inviteHash } });
+        if (!invite || invite.usedAt || invite.revokedAt || invite.expiresAt <= new Date())
+            return fail(403, 'Invalid or expired employee invitation');
     }
     const state = makeToken(), verifier = randomBytes(48).toString('base64url');
     const challenge = createHash('sha256').update(verifier).digest('base64url');
-    const signed = jwt.sign({ state, verifier, intent: v.intent, outlet, linkId: linkedUser?.id, linkVersion: linkedUser ? (await db.user.findUnique({ where: { id: linkedUser.id } }))?.tokenVersion : undefined }, secret, { expiresIn: '10m', algorithm: 'HS256', audience: 'google-oauth' });
+    const signed = jwt.sign({ state, verifier, intent: v.intent, inviteHash, linkId: linkedUser?.id, linkVersion: linkedUser ? (await db.user.findUnique({ where: { id: linkedUser.id } }))?.tokenVersion : undefined }, secret, { expiresIn: '10m', algorithm: 'HS256', audience: 'google-oauth' });
     res.cookie('pastry_google', signed, googleCookie);
     const query = new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID!, redirect_uri: googleRedirect(), response_type: 'code', scope: 'openid email profile', state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account' });
     res.json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?' + query.toString() });
@@ -196,17 +239,20 @@ app.get('/api/auth/google/callback', async (req, res) => {
         if (state.intent === 'link') {
             // Linking requires an existing authenticated session and a matching verified email.
             const current = await db.user.findUnique({ where: { id: Number(state.linkId) } });
-            if (!current || current.tokenVersion !== state.linkVersion || current.email !== profile.email || (account && account.id !== current.id) || (current.googleSub && current.googleSub !== profile.sub))
+            if (!current || !current.isActive || current.tokenVersion !== state.linkVersion || current.email !== profile.email || (account && account.id !== current.id) || (current.googleSub && current.googleSub !== profile.sub))
                 throw new Error('Account cannot be linked');
-            account = await db.user.update({ where: { id: current.id }, data: { googleSub: profile.sub } });
+            const linked = await db.user.updateMany({ where: { id: current.id, isActive: true, tokenVersion: current.tokenVersion, OR: [{ googleSub: null }, { googleSub: profile.sub }] }, data: { googleSub: profile.sub } });
+            if (!linked.count) throw new Error('Account cannot be linked');
+            account = current;
         }
-        else if (!account && state.intent === 'signup' && [1, 2].includes(state.outlet)) {
+        else if (state.intent === 'signup') {
+            if (account || typeof state.inviteHash !== 'string') throw new Error('Use sign in for existing accounts');
             // Never automatically link a Google email to an existing password account.
-            account = await db.user.create({ data: { email: profile.email, name: profile.name || profile.email.slice(0, 120), googleSub: profile.sub, passwordHash: hashPassword(makeToken()), role: 'CLERK', outlet: state.outlet } });
+            account = await registerInvited(state.inviteHash, { email: profile.email, name: profile.name || profile.email.slice(0, 120), googleSub: profile.sub, passwordHash: hashPassword(makeToken()) });
         }
-        if (!account)
-            throw new Error('No linked account');
-        issue(res, account, false);
+        if (!account || !account.isActive)
+            throw new Error('No active linked account');
+        await loginSession(res, account, false);
         res.redirect(`${origin}/${account.role === 'ADMIN' ? 'admin' : 'clerk'}/dashboard`);
     }
     catch {
@@ -215,6 +261,70 @@ app.get('/api/auth/google/callback', async (req, res) => {
 });
 // All routes below require a verified session; admin routes also enforce role authorization.
 app.use('/api', auth);
+
+// Administrator-only employee management. Return explicit safe fields, never credentials.
+const managedUserSelect = { id: true, name: true, email: true, role: true, outlet: true, isActive: true, createdAt: true, lastLoginAt: true, deactivatedAt: true, googleSub: true } as const;
+const invitationSelect = { id: true, email: true, outlet: true, createdAt: true, expiresAt: true, usedAt: true, revokedAt: true } as const;
+const outletNumber = z.number().int().min(1).max(2);
+app.get('/api/users', admin, async (_req, res) => {
+    const users = await db.user.findMany({ select: managedUserSelect, orderBy: [{ role: 'asc' }, { id: 'asc' }] });
+    res.json(users.map(({ googleSub, ...u }) => ({ ...u, googleLinked: Boolean(googleSub) })));
+});
+app.patch('/api/users/:id', admin, async (req, res) => {
+    const key = id.parse(req.params.id);
+    const v = z.object({ name: z.string().trim().min(1).max(120).optional(), outlet: outletNumber.optional(), isActive: z.boolean().optional() }).strict().parse(req.body);
+    if (!Object.keys(v).length) return fail(400, 'No changes supplied');
+    // Admin accounts (including the caller) cannot be changed through this API.
+    await db.$transaction(async tx => {
+        const target = await tx.user.findUnique({ where: { id: key } });
+        if (!target) return fail(404, 'User not found');
+        if (target.role !== 'CLERK') return fail(403, 'Administrator accounts are managed separately');
+        const changedAccess = (v.outlet !== undefined && v.outlet !== target.outlet) || (v.isActive !== undefined && v.isActive !== target.isActive);
+        // Optimistic version check prevents two conflicting access edits from silently overwriting each other.
+        const changed = await tx.user.updateMany({ where: { id: key, role: 'CLERK', tokenVersion: target.tokenVersion }, data: {
+            ...v,
+            ...(v.isActive !== undefined ? { deactivatedAt: v.isActive ? null : target.deactivatedAt ?? new Date() } : {}),
+            ...(changedAccess ? { tokenVersion: { increment: 1 } } : {})
+        } });
+        if (!changed.count) return fail(409, 'Account changed. Refresh and retry.');
+        if (changedAccess) await tx.passwordReset.updateMany({ where: { userId: key, usedAt: null }, data: { usedAt: new Date() } });
+    });
+    res.json({ ok: true });
+});
+app.post('/api/users/:id/reset', admin, createAuthLimiter(10), async (req, res) => {
+    const target = await db.user.findUnique({ where: { id: id.parse(req.params.id) } });
+    if (!target || target.role !== 'CLERK' || !target.isActive) return fail(400, 'Select an active clerk account');
+    try { await sendPasswordReset(target); } catch { return fail(502, 'Could not send reset instructions. Check SMTP configuration.'); }
+    res.json({ ok: true });
+});
+app.get('/api/invitations', admin, async (_req, res) => {
+    res.json(await db.invitation.findMany({ select: invitationSelect, orderBy: { createdAt: 'desc' } }));
+});
+app.post('/api/invitations', admin, createAuthLimiter(20), async (req, res) => {
+    const v = z.object({ email, outlet: outletNumber, send: z.boolean().default(true) }).strict().parse(req.body);
+    const code = makeToken();
+    const data = { tokenHash: digest(code), outlet: v.outlet, expiresAt: new Date(Date.now() + 24 * 3600000), usedAt: null, revokedAt: null, createdAt: new Date() };
+    await db.$transaction(async tx => {
+        // Reissuing an invitation invalidates its previous code.
+        await tx.invitation.upsert({ where: { email: v.email }, create: { email: v.email, ...data }, update: data });
+        if (await tx.user.findUnique({ where: { email: v.email } })) return fail(409, 'This employee already has an account');
+    });
+    let sent = false;
+    if (v.send) {
+        try {
+            await sendEmail(v.email, 'Raja Bojun employee invitation', `You have been invited to Outlet ${v.outlet}. Open ${origin}/signup and enter your email and this single-use code (valid for 24 hours): ${code}`);
+            sent = true;
+        } catch { console.error('Employee invitation delivery failed'); }
+    }
+    // Show the code once to the authorized administrator as a manual delivery fallback.
+    res.set('Cache-Control', 'no-store').json({ code, sent });
+});
+app.post('/api/invitations/:id/revoke', admin, async (req, res) => {
+    const revoked = await db.invitation.updateMany({ where: { id: id.parse(req.params.id), usedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
+    if (!revoked.count) return fail(409, 'Invitation is no longer pending');
+    res.json({ ok: true });
+});
+
 // Material catalogue and recipe costing: normalize g/ml to kg/liter.
 const ingredientInclude = { ingredients: { include: { material: true } } } as const;
 const recipeInclude = { include: ingredientInclude } as const;

@@ -146,3 +146,11 @@
 
 }
 
+
+/* Employee management uses the existing application design tokens. */
+.user-management{display:grid;gap:20px;min-width:0}
+.employee-form{display:grid;gap:12px;padding:16px;border:1px solid #e0e5eb;border-radius:8px;margin:12px 0;max-width:680px}
+.employee-form .actions{padding:0;flex-wrap:wrap}
+.employee-actions{display:flex;flex-wrap:wrap;gap:6px}
+.employee-actions button{padding:6px 9px;font-size:12px}
+@media screen and (max-height:850px){.sidebar{overflow-y:auto}.sidebar nav{gap:5px}.sidebar>.logo{margin-bottom:15px}}
