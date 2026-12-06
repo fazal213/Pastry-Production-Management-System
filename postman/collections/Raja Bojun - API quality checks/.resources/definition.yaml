@@ -1,0 +1,2 @@
+$kind: collection
+description: Run folders in order using Postman Desktop cookie jar. Configure six local credentials; never export them. No intended business record modifications. Login updates lastLoginAt. Negative requests could mutate if validation is broken; use an isolated database where possible.

@@ -16,6 +16,7 @@ import { digest, makeToken, hashPassword, verifyPassword } from "./security";
 import { Prisma } from "../generated/prisma/client";
 import { adjustedSnapshot, captureIngredients } from "./order-snapshots";
 import { orderStatuses, statusDecision } from "./order-status";
+import { notifyOrder, registerNotificationRoutes } from "./notifications";
 
 const app = express();
 const secret = process.env.JWT_SECRET || "";
@@ -1083,6 +1084,7 @@ app.get("/api/orders", async (req, res) => {
   });
   res.json(orders.map(orderView));
 });
+
 app.post("/api/orders", async (req, res) => {
   const u = user(req);
   if (u.role !== "CLERK" || !u.outlet)
@@ -1153,6 +1155,9 @@ app.post("/api/orders", async (req, res) => {
         snapshotSource: "SUBMITTED",
         snapshotCapturedAt: capturedAt.toISOString(),
       });
+      // Notify all active administrators about the new order.
+      await notifyOrder(tx, created);
+
       return created;
     },
     { isolationLevel: "RepeatableRead" },
@@ -1239,6 +1244,13 @@ app.patch("/api/orders/:id/status", admin, async (req, res) => {
       before: old.status,
       after: status,
       outlet: old.outlet,
+    });
+
+    // Notify active clerks assigned to this order's outlet.
+    await notifyOrder(tx, {
+      id: key,
+      outlet: old.outlet,
+      status,
     });
 
     // Return the updated order.
@@ -1581,50 +1593,9 @@ app.get("/api/search", async (req, res) => {
   res.json(results);
 });
 
-// Return recent order notifications according to the user's role.
-app.get("/api/notifications", async (req, res) => {
-  const u = user(req);
-
-  // Administrators receive pending orders.
-  // Clerks receive status updates for their assigned outlet.
-  const orders = await db.order.findMany({
-    where:
-      u.role === "ADMIN"
-        ? {
-            status: "PENDING",
-          }
-        : {
-            outlet: u.outlet!,
-            status: {
-              in: ["CONFIRMED", "DELIVERED", "CANCELLED"],
-            },
-          },
-
-    orderBy: {
-      updatedAt: "desc",
-    },
-
-    take: 8,
-  });
-
-  // Generate a unique notification key for each order status update.
-  res.json(
-    orders.map((o) => ({
-      id: o.id,
-
-      key: `${o.id}:${o.status}:${o.updatedAt.toISOString()}`,
-
-      status: o.status,
-
-      label:
-        u.role === "ADMIN"
-          ? `Received an order from Outlet ${o.outlet} (#${o.id})`
-          : `Order #${o.id} has been ${o.status.toLowerCase()}`,
-
-      path: u.role === "ADMIN" ? "/admin/orders" : "/clerk/orders",
-    })),
-  );
-});
+// Persistent notification endpoints.
+// Registered after the authenticated API middleware.
+registerNotificationRoutes(app, user);
 
 app.use((_req, res) => res.status(404).json({ error: "Not found" }));
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

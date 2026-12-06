@@ -1,0 +1,29 @@
+$kind: http-request
+url: "{{baseUrl}}/orders/{{testOrderId}}/status"
+method: PATCH
+headers:
+  Accept: application/json
+  Content-Type: application/json
+  Origin: "{{origin}}"
+body:
+  type: json
+  content: |-
+    {
+      "status": "DELIVERED",
+      "expectedStatus": "CONFIRMED"
+    }
+scripts:
+  - type: beforeRequest
+    code: |-
+      if (pm.environment.get("allowTestWrites") !== "YES" || pm.environment.get("baseUrl") !== "http://localhost:5000/api") {
+        pm.execution.skipRequest();
+      }
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Delivered", () => pm.expect(pm.response.json().status).to.eql("DELIVERED"));
+      }
+    language: text/javascript
+order: 11000

@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/dashboard"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Outlet isolation and no admin fields", () => {const j=pm.response.json();j.orders.forEach(o=>pm.expect(o.outlet).to.eql(2));pm.expect(j).not.to.have.property("production");pm.expect(j).not.to.have.property("materialCount");});
+      }
+    language: text/javascript
+order: 4000

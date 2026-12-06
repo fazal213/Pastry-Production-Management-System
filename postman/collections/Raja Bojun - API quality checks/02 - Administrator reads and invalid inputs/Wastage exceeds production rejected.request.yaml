@@ -1,0 +1,27 @@
+$kind: http-request
+url: "{{baseUrl}}/production"
+method: PUT
+headers:
+  Accept: application/json
+  Content-Type: application/json
+  Origin: "{{origin}}"
+body:
+  type: json
+  content: |-
+    [
+      {
+        "recipeId": 1,
+        "date": "2026-12-06",
+        "outlet": 1,
+        "produced": 10,
+        "wasted": 11,
+        "reason": "QA invalid"
+      }
+    ]
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 400", function () { pm.response.to.have.status(400); });
+      pm.test("Safe error response", function () { pm.expect(pm.response.json().error).to.be.a("string"); });
+    language: text/javascript
+order: 20000

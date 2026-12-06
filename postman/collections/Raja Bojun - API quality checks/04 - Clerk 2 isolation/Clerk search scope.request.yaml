@@ -1,0 +1,16 @@
+$kind: http-request
+url: "{{baseUrl}}/search?q=Fish"
+method: GET
+headers:
+  Accept: application/json
+queryParams:
+  q: Fish
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Clerk order links only", () => pm.response.json().forEach(r=>pm.expect(r.path).to.eql("/clerk/orders")));
+      }
+    language: text/javascript
+order: 6000

@@ -1,0 +1,27 @@
+$kind: http-request
+url: "{{baseUrl}}/recipes"
+method: POST
+headers:
+  Accept: application/json
+  Content-Type: application/json
+  Origin: "{{origin}}"
+body:
+  type: json
+  content: |-
+    {
+      "name": "QA invalid recipe",
+      "ingredients": [
+        {
+          "materialId": 1,
+          "quantity": -1,
+          "unit": "G"
+        }
+      ]
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 400", function () { pm.response.to.have.status(400); });
+      pm.test("Safe error response", function () { pm.expect(pm.response.json().error).to.be.a("string"); });
+    language: text/javascript
+order: 19000

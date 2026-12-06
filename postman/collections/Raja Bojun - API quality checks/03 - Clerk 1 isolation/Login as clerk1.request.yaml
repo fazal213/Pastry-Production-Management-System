@@ -1,0 +1,28 @@
+$kind: http-request
+url: "{{baseUrl}}/auth/login"
+method: POST
+headers:
+  Accept: application/json
+  Content-Type: application/json
+  Origin: "{{origin}}"
+body:
+  type: json
+  content: "{{loginPayload}}"
+scripts:
+  - type: beforeRequest
+    code: |-
+      const email = pm.variables.get("clerk1Email");
+      const password = pm.variables.get("clerk1Password");
+      if (!email || !password) { throw new Error("Fill the local account email and password before running this folder."); }
+      pm.variables.set("loginPayload", JSON.stringify({email, password, remember:false}));
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Correct role", () => pm.expect(pm.response.json().role).to.eql("CLERK"));
+      pm.test("No credential fields", () => { const s = JSON.stringify(pm.response.json()); pm.expect(s).not.to.match(/"(?:passwordHash|password|tokenHash|tokenVersion|googleSub|clientSecret|jwtSecret)"\s*:/i); });
+      pm.test("Assigned outlet 1", () => pm.expect(pm.response.json().outlet).to.eql(1));
+      }
+    language: text/javascript
+order: 1000

@@ -1,5 +1,5 @@
 // Maintain an editable draft locally and persist all material changes in one database transaction.
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api, useData, csv, unitName } from './api';
 import { ErrorBox, Footer, Plus } from './components';
 import type { Material } from './types';
@@ -10,13 +10,22 @@ type Row = {
     price: string;
     unit: Material['unit'];
 };
-export default function Materials() { const query = useData<Material[]>('/materials', []); const [rows, setRows] = useState<Row[]>([]), [removed, setRemoved] = useState<number[]>([]), [selected, setSelected] = useState<number[]>([]), [search, setSearch] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [page, setPage] = useState(1); useEffect(() => { setRows(query.data.map(m => ({ ...m, key: m.id, price: String(m.price) }))); setRemoved([]); setSelected([]); }, [query.data]); const visible = rows.filter(r => r.name.toLowerCase().includes(search.toLowerCase())); const pages = Math.max(1, Math.ceil(visible.length / 10)); const current = Math.min(page, pages); const pageRows = visible.slice((current - 1) * 10, current * 10); const add = () => { setSearch(''); setPage(Math.ceil((rows.length + 1) / 10)); setRows(r => [...r, { key: -Date.now(), name: '', price: '', unit: 'KG' }]); }; const edit = (key: number, patch: Partial<Row>) => setRows(r => r.map(x => x.key === key ? { ...x, ...patch } : x)); function remove() { if (!selected.length) {
+export default function Materials() { const query = useData<Material[]>('/materials', []); const [rows, setRows] = useState<Row[]>([]), [removed, setRemoved] = useState<number[]>([]), [selected, setSelected] = useState<number[]>([]), [search, setSearch] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [page, setPage] = useState(1);
+    // Reinitialize the editable draft only when a new saved dataset arrives.
+    const [previousData, setPreviousData] = useState(query.data);
+    if (query.data !== previousData) {
+        setPreviousData(query.data);
+        setRows(query.data.map(m => ({ ...m, key: m.id, price: String(m.price) })));
+        setRemoved([]);
+        setSelected([]);
+    }
+    const visible = rows.filter(r => r.name.toLowerCase().includes(search.toLowerCase())); const pages = Math.max(1, Math.ceil(visible.length / 10)); const current = Math.min(page, pages); const pageRows = visible.slice((current - 1) * 10, current * 10); const add = () => { setSearch(''); setPage(Math.ceil((rows.length + 1) / 10)); setRows(r => [...r, { key: -Date.now(), name: '', price: '', unit: 'KG' }]); }; const edit = (key: number, patch: Partial<Row>) => setRows(r => r.map(x => x.key === key ? { ...x, ...patch } : x)); function remove() { if (!selected.length) {
     setError('Select at least one material first.');
     return;
 } setRemoved(r => [...r, ...rows.filter(x => selected.includes(x.key) && x.id).map(x => x.id!)]); setRows(r => r.filter(x => !selected.includes(x.key))); setSelected([]); } async function save() { setBusy(true); setError(''); try {
     if (rows.some(r => !r.name.trim() || r.price === ''))
         throw new Error('Complete all material names and prices.');
-    query.setData(await api<Material[]>('/materials', 'PUT', { rows: rows.map(({ key, ...r }) => r), remove: removed }));
+    query.setData(await api<Material[]>('/materials', 'PUT', { rows: rows.map(({ id, name, price, unit }) => ({ id, name, price, unit })), remove: removed }));
 }
 catch (e) {
     setError((e as Error).message);

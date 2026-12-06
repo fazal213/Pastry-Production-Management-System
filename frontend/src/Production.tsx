@@ -2,7 +2,7 @@
 // Draft entries are separate from history.
 // The backend validates quantities and stores historical unit costs.
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api, useData, localDay } from './api';
 import { ErrorBox, Footer, Plus } from './components';
 import type { Production, Recipe } from './types';
@@ -48,7 +48,7 @@ export default function ProductionPage() {
     const archived = useData<ArchivedProduction[]>('/production/deleted', []);
 
     // Component state.
-    const [rows, setRows] = useState<Row[]>([blank()]);
+    const [rows, setRows] = useState<Row[]>(() => [blank()]);
     const [history, setHistory] = useState(false);
     const [showArchive, setShowArchive] = useState(false);
     const [page, setPage] = useState(1);
@@ -65,15 +65,17 @@ export default function ProductionPage() {
         ]);
     }
 
-    // Synchronize editable rows whenever database records change.
-    useEffect(() => {
+    // Reinitialize the draft only when a new saved dataset arrives.
+    const [previousData, setPreviousData] = useState(q.data);
+    if (q.data !== previousData) {
+        setPreviousData(q.data);
         setRows([
             ...q.data
                 .filter(p => p.date.slice(0, 10) === localDay())
                 .map(convert),
             blank()
         ]);
-    }, [q.data]);
+    }
 
     // Update an individual production row.
     function edit(i: number, p: Partial<Row>) {

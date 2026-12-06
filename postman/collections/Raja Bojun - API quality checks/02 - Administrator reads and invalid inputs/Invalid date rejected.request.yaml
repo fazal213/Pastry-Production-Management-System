@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/reports?from=2026-02-30&to=2026-03-01"
+method: GET
+headers:
+  Accept: application/json
+queryParams:
+  from: 2026-02-30
+  to: 2026-03-01
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 400", function () { pm.response.to.have.status(400); });
+      pm.test("Safe error response", function () { pm.expect(pm.response.json().error).to.be.a("string"); });
+    language: text/javascript
+order: 16000

@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/auth/providers"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Google enabled", () => pm.expect(pm.response.json().google).to.eql(true));
+      }
+    language: text/javascript
+order: 3000

@@ -1,0 +1,20 @@
+$kind: http-request
+url: "{{baseUrl}}/production"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: beforeRequest
+    code: |-
+      if (pm.environment.get("allowTestWrites") !== "YES" || pm.environment.get("baseUrl") !== "http://localhost:5000/api") {
+        pm.execution.skipRequest();
+      }
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      const row=pm.response.json().find(p=>String(p.recipeId)===pm.environment.get("testRecipeId") && p.date.slice(0,10)===pm.environment.get("testProductionDate") && p.outlet===1);pm.test("Test row found",()=>pm.expect(row).to.exist);if(row)pm.environment.set("testProductionId",String(row.id));
+      }
+    language: text/javascript
+order: 4000

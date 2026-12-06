@@ -1,0 +1,31 @@
+$kind: http-request
+url: "{{baseUrl}}/orders"
+method: POST
+headers:
+  Accept: application/json
+  Content-Type: application/json
+  Origin: "{{origin}}"
+body:
+  type: json
+  content: |-
+    {
+      "items": [
+        {
+          "recipeId": "{{testRecipeId}}",
+          "quantity": 10
+        }
+      ]
+    }
+scripts:
+  - type: beforeRequest
+    code: |-
+      if (pm.environment.get("allowTestWrites") !== "YES" || pm.environment.get("baseUrl") !== "http://localhost:5000/api") {
+        pm.execution.skipRequest();
+      }
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 409", function () { pm.response.to.have.status(409); });
+      pm.test("Safe error response", function () { pm.expect(pm.response.json().error).to.be.a("string"); });
+    language: text/javascript
+order: 4000

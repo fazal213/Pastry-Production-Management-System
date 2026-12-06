@@ -1,0 +1,34 @@
+$kind: http-request
+url: "{{baseUrl}}/orders"
+method: POST
+headers:
+  Accept: application/json
+  Content-Type: application/json
+  Origin: "{{origin}}"
+body:
+  type: json
+  content: |-
+    {
+      "items": [
+        {
+          "recipeId": "{{testRecipeId}}",
+          "quantity": 10
+        }
+      ]
+    }
+scripts:
+  - type: beforeRequest
+    code: |-
+      if (pm.environment.get("allowTestWrites") !== "YES" || pm.environment.get("baseUrl") !== "http://localhost:5000/api") {
+        pm.execution.skipRequest();
+      }
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Pending order", () => pm.expect(pm.response.json().status).to.eql("PENDING"));
+      pm.environment.set("testOrderId",String(pm.response.json().id));
+      }
+    language: text/javascript
+order: 3000
