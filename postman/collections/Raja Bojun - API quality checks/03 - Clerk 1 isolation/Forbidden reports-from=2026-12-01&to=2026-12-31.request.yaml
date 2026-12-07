@@ -1,0 +1,16 @@
+$kind: http-request
+name: Forbidden reports?from=2026-12-01&to=2026-12-31
+url: "{{baseUrl}}/reports?from=2026-12-01&to=2026-12-31"
+method: GET
+headers:
+  Accept: application/json
+queryParams:
+  from: 2026-12-01
+  to: 2026-12-31
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 403", function () { pm.response.to.have.status(403); });
+      pm.test("Safe error response", function () { pm.expect(pm.response.json().error).to.be.a("string"); });
+    language: text/javascript
+order: 16000

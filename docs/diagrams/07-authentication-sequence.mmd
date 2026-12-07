@@ -1,0 +1,16 @@
+sequenceDiagram
+actor U as Employee
+participant UI as React
+participant API as Express
+participant DB as MySQL
+U->>UI: Enter email and password
+UI->>API: POST /api/auth/login
+API->>DB: Find active user
+DB-->>API: User and password hash
+API->>API: Verify scrypt hash
+API->>DB: Update lastLoginAt
+API-->>UI: Safe user + HttpOnly JWT cookie
+UI->>API: GET /api/auth/me
+API->>DB: Check active and tokenVersion
+API-->>UI: Role and outlet
+UI-->>U: Authorized dashboard

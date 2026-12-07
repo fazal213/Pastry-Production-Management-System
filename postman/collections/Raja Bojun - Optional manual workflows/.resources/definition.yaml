@@ -1,0 +1,2 @@
+$kind: collection
+description: Do not run against live business data. Use a disposable database with test accounts. Set allowTestWrites=YES only for the two write folders, and send requests individually in order. Test recipe and production date must be unused for the selected outlet. A submitted order cannot be deleted; archived production remains for audit. Read-only historical checks require an existing order and matching recipe.

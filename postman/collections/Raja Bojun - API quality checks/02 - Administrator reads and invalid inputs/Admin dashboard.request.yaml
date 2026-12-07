@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/dashboard"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Admin dashboard fields", () => {const j=pm.response.json();pm.expect(j.orders).to.be.an("array");pm.expect(j.production).to.be.an("array");pm.expect(j.materialCount).to.be.a("number");});
+      }
+    language: text/javascript
+order: 10000

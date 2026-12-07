@@ -46,3 +46,6 @@ backend/skills-lock.json
 
 # Temporary file
 backend/echo
+
+# Full-stack generated files
+backend/src/generated/

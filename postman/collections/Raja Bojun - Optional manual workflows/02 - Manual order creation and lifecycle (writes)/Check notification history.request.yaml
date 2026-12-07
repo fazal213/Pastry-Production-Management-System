@@ -1,0 +1,20 @@
+$kind: http-request
+url: "{{baseUrl}}/notifications"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: beforeRequest
+    code: |-
+      if (pm.environment.get("allowTestWrites") !== "YES" || pm.environment.get("baseUrl") !== "http://localhost:5000/api") {
+        pm.execution.skipRequest();
+      }
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Confirmation and delivery separately saved (if on first page)", () => {const rows=pm.response.json().rows.filter(n=>String(n.orderId)===pm.environment.get("testOrderId"));pm.expect(rows.map(n=>n.status)).to.include.members(["CONFIRMED","DELIVERED"]);});
+      }
+    language: text/javascript
+order: 15000

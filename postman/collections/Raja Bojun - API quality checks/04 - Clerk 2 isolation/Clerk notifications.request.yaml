@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/notifications"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Clerk event types", () => {const j=pm.response.json();pm.expect(j.unread).to.be.a("number");j.rows.forEach(n=>pm.expect(["CONFIRMED","DELIVERED","CANCELLED"]).to.include(n.status));});
+      }
+    language: text/javascript
+order: 7000

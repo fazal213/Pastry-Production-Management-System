@@ -1,0 +1,21 @@
+$kind: http-request
+url: "{{baseUrl}}/orders/1/status"
+method: PATCH
+headers:
+  Accept: application/json
+  Content-Type: application/json
+  Origin: "{{origin}}"
+body:
+  type: json
+  content: |-
+    {
+      "status": "CONFIRMED",
+      "expectedStatus": "PENDING"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 403", function () { pm.response.to.have.status(403); });
+      pm.test("Safe error response", function () { pm.expect(pm.response.json().error).to.be.a("string"); });
+    language: text/javascript
+order: 17000

@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/orders/{{orderId}}/adjusted"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Returns an array", () => pm.expect(pm.response.json()).to.be.an("array"));
+      }
+    language: text/javascript
+order: 3000

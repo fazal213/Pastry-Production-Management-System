@@ -1,0 +1,20 @@
+sequenceDiagram
+actor A as Administrator
+participant UI as React
+participant API as Express
+participant DB as MySQL
+A->>UI: Enter production and wastage
+UI->>API: PUT /api/production
+API->>DB: Validate recipe / slot, save unit cost + audit
+DB-->>API: Commit
+API-->>UI: ok
+A->>UI: Generate report
+UI->>API: GET /api/reports?from=...&to=...
+API->>DB: Active production in inclusive range
+DB-->>API: Rows with saved costs
+API-->>UI: Grouped totals
+UI-->>A: Report / browser PDF
+A->>UI: Archive with reason
+UI->>API: DELETE /api/production/:id
+API->>DB: Archive + audit transaction
+API-->>UI: ok

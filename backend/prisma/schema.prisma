@@ -1,13 +1,180 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
-
 generator client {
   provider = "prisma-client"
   output   = "../generated/prisma"
 }
-
 datasource db {
   provider = "mysql"
+}
+enum Role {
+  ADMIN
+  CLERK
+}
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  DELIVERED
+  CANCELLED
+}
+enum RecipeSnapshotSource {
+  SUBMITTED
+  MIGRATION
+}
+enum MaterialUnit {
+  KG
+  LITER
+  UNIT
+}
+enum IngredientUnit {
+  G
+  KG
+  ML
+  LITER
+  UNIT
+}
+model User {
+  id Int @id @default(autoincrement())
+  name String @db.VarChar(120)
+  email String @unique @db.VarChar(190)
+  passwordHash String
+  googleSub String? @unique @db.VarChar(190)
+  role Role
+  outlet Int?
+  tokenVersion Int @default(0)
+  isActive Boolean @default(true)
+  lastLoginAt DateTime?
+  deactivatedAt DateTime?
+  createdAt DateTime @default(now())
+  resets PasswordReset[]
+  orders Order[]
+  notifications Notification[]
+}
+model PasswordReset {
+  id Int @id @default(autoincrement())
+  tokenHash String @unique @db.Char(64)
+  userId Int
+  expiresAt DateTime
+  usedAt DateTime?
+  user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+}
+model Material {
+  id Int @id @default(autoincrement())
+  name String @unique @db.VarChar(120)
+  price Decimal @db.Decimal(12,2)
+  unit MaterialUnit
+  ingredients Ingredient[]
+}
+model Recipe {
+  id Int @id @default(autoincrement())
+  name String @unique @db.VarChar(120)
+  ingredients Ingredient[]
+  orderItems OrderItem[]
+  production Production[]
+}
+model Ingredient {
+  id Int @id @default(autoincrement())
+  recipeId Int
+  materialId Int
+  quantity Decimal @db.Decimal(14,4)
+  unit IngredientUnit
+  recipe Recipe @relation(fields:[recipeId],references:[id],onDelete:Cascade)
+  material Material @relation(fields:[materialId],references:[id],onDelete:Restrict)
+  @@unique([recipeId,materialId])
+}
+model Order {
+  id Int @id @default(autoincrement())
+  outlet Int
+  date DateTime @db.Date
+  status OrderStatus @default(PENDING)
+  userId Int
+  user User @relation(fields:[userId],references:[id])
+  items OrderItem[]
+  notifications Notification[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([outlet,date])
+}
+model OrderItem {
+  id Int @id @default(autoincrement())
+  orderId Int
+  recipeId Int
+  quantity Int
+  snapshotName String @db.VarChar(120)
+  snapshotCapturedAt DateTime
+  snapshotSource RecipeSnapshotSource
+  ingredientSnapshots OrderIngredientSnapshot[]
+  order Order @relation(fields:[orderId],references:[id],onDelete:Cascade)
+  recipe Recipe @relation(fields:[recipeId],references:[id],onDelete:Restrict)
+  @@unique([orderId,recipeId])
+}
+// Immutable ingredient inputs for the order; deliberately no live material relation.
+model OrderIngredientSnapshot {
+  id Int @id @default(autoincrement())
+  orderItemId Int
+  materialId Int
+  materialName String @db.VarChar(120)
+  quantityPerUnit Decimal @db.Decimal(14,4)
+  ingredientUnit IngredientUnit
+  materialUnit MaterialUnit
+  materialPrice Decimal @db.Decimal(12,2)
+  orderItem OrderItem @relation(fields:[orderItemId],references:[id],onDelete:Cascade)
+  @@unique([orderItemId,materialId])
+}
+model Production {
+  id Int @id @default(autoincrement())
+  recipeId Int
+  date DateTime @db.Date
+  outlet Int
+  produced Int
+  wasted Int
+  reason String? @db.VarChar(120)
+  unitCost Decimal @db.Decimal(12,2)
+  recipe Recipe @relation(fields:[recipeId],references:[id],onDelete:Restrict)
+  // A nullable uniqueness slot allows archived rows and one active row per product/date/outlet.
+  activeSlot Int? @default(1)
+  deletedAt DateTime?
+  deletedBy Int?
+  deletionReason String? @db.VarChar(240)
+  @@unique([recipeId,date,outlet,activeSlot])
+  @@index([date])
+}
+
+// One current invitation per employee email; only its hash is stored.
+model Invitation {
+  id Int @id @default(autoincrement())
+  email String @unique @db.VarChar(190)
+  outlet Int
+  tokenHash String @unique @db.Char(64)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  usedAt DateTime?
+  revokedAt DateTime?
+}
+
+// Actor identity is snapshotted; no credential data is stored in the log.
+model AuditLog {
+  id Int @id @default(autoincrement())
+  actorId Int
+  actorName String @db.VarChar(120)
+  action String @db.VarChar(40)
+  entity String @db.VarChar(40)
+  entityId Int
+  details Json
+  createdAt DateTime @default(now())
+  @@index([entity, entityId])
+  @@index([createdAt])
+}
+
+// One persistent delivery and read state per intended recipient and order event.
+model Notification {
+  id Int @id @default(autoincrement())
+  recipientId Int
+  orderId Int
+  outlet Int
+  status OrderStatus
+  createdAt DateTime @default(now())
+  readAt DateTime?
+  recipient User @relation(fields: [recipientId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  @@unique([recipientId, orderId, status])
+  @@index([recipientId, readAt])
 }

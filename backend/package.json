@@ -5,8 +5,15 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit"
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev --name initial",
+    "db:deploy": "prisma migrate deploy",
+    "user:create": "tsx src/create-user.ts",
+    "db:seed": "tsx src/seed.ts",
+    "test": "tsx --test src/security.test.ts src/order-snapshots.test.ts src/order-status.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -15,13 +22,21 @@
   "dependencies": {
     "@prisma/adapter-mariadb": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^10.6.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/cookie-parser": "^1.4.0",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.0",
     "@types/node": "^26.6.6",
     "prisma": "^7.10.1",
     "tsx": "^4.23.15",
@@ -31,5 +46,9 @@
     "esbuild@0.28.2": true,
     "prisma@7.10.1": true,
     "@prisma/engines@7.10.1": true
+  },
+  "private": true,
+  "overrides": {
+    "effect": "3.22.1"
   }
 }

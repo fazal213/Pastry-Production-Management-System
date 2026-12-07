@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/recipes"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Recipe objects expose only id and name", () => pm.response.json().forEach(r=>pm.expect(Object.keys(r).sort()).to.eql(["id","name"])));
+      }
+    language: text/javascript
+order: 5000

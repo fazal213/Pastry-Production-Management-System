@@ -1,0 +1,36 @@
+name: Raja Bojun - Local QA
+values:
+  - key: baseUrl
+    value: 'http://localhost:5000/api'
+  - key: origin
+    value: 'http://localhost:5173'
+  - key: adminEmail
+    value: ''
+  - key: adminPassword
+    value: ''
+  - key: clerk1Email
+    value: ''
+  - key: clerk1Password
+    value: ''
+  - key: clerk2Email
+    value: ''
+  - key: clerk2Password
+    value: ''
+  - key: reportFrom
+    value: '2026-12-01'
+  - key: reportTo
+    value: '2026-12-31'
+  - key: orderId
+    value: ''
+  - key: recipeId
+    value: ''
+  - key: testRecipeId
+    value: ''
+  - key: testOrderId
+    value: ''
+  - key: testProductionId
+    value: ''
+  - key: testProductionDate
+    value: ''
+  - key: allowTestWrites
+    value: 'NO'

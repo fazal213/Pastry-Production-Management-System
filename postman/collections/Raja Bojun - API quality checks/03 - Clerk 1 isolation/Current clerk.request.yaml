@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/auth/me"
+method: GET
+headers:
+  Accept: application/json
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Correct outlet", () => pm.expect(pm.response.json().outlet).to.eql(1));
+      pm.test("No credential fields", () => { const s = JSON.stringify(pm.response.json()); pm.expect(s).not.to.match(/"(?:passwordHash|password|tokenHash|tokenVersion|googleSub|clientSecret|jwtSecret)"\s*:/i); });
+      }
+    language: text/javascript
+order: 2000

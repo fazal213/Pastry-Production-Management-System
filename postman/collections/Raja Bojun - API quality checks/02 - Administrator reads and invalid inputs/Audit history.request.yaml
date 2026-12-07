@@ -1,0 +1,16 @@
+$kind: http-request
+url: "{{baseUrl}}/audit-logs?entity=Order"
+method: GET
+headers:
+  Accept: application/json
+queryParams:
+  entity: Order
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      if (pm.response.code === 200) {
+      pm.test("Audit envelope", () => pm.expect(pm.response.json().rows).to.be.an("array"));
+      }
+    language: text/javascript
+order: 11000

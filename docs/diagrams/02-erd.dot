@@ -1,0 +1,24 @@
+digraph G { graph [rankdir=TB, bgcolor="white", pad="0.2", nodesep="0.36", ranksep="0.55", fontname="DejaVu Sans", fontsize=12]; node [shape=box, style="rounded,filled", fillcolor="#F0F5FA", color="#A2B5C9", fontname="DejaVu Sans", fontsize=11, margin="0.14,0.10"]; edge [color="#52677D", fontname="DejaVu Sans", fontsize=9, arrowsize=0.7];
+User [shape=record,style="filled",label="{User|PK id : Int\lname : String\lUQ email : String\lpasswordHash : String\lUQ googleSub : String?\lrole : Role\loutlet : Int?\ltokenVersion : Int\lisActive : Boolean\llastLoginAt : DateTime?\ldeactivatedAt : DateTime?\lcreatedAt : DateTime\l}"];
+PasswordReset [shape=record,style="filled",label="{PasswordReset|PK id : Int\lUQ tokenHash : String\lFK userId : Int\lexpiresAt : DateTime\lusedAt : DateTime?\l}"];
+Material [shape=record,style="filled",label="{Material|PK id : Int\lUQ name : String\lprice : Decimal\lunit : MaterialUnit\l}"];
+Recipe [shape=record,style="filled",label="{Recipe|PK id : Int\lUQ name : String\l}"];
+Ingredient [shape=record,style="filled",label="{Ingredient|PK id : Int\lFK recipeId : Int\lFK materialId : Int\lquantity : Decimal\lunit : IngredientUnit\l}"];
+Order [shape=record,style="filled",label="{Order|PK id : Int\loutlet : Int\ldate : DateTime\lstatus : OrderStatus\lFK userId : Int\lcreatedAt : DateTime\lupdatedAt : DateTime\l}"];
+OrderItem [shape=record,style="filled",label="{OrderItem|PK id : Int\lFK orderId : Int\lFK recipeId : Int\lquantity : Int\lsnapshotName : String\lsnapshotCapturedAt : DateTime\lsnapshotSource : RecipeSnapshotSource\l}"];
+OrderIngredientSnapshot [shape=record,style="filled",label="{OrderIngredientSnapshot|PK id : Int\lFK orderItemId : Int\lmaterialId : Int\lmaterialName : String\lquantityPerUnit : Decimal\lingredientUnit : IngredientUnit\lmaterialUnit : MaterialUnit\lmaterialPrice : Decimal\l}"];
+Production [shape=record,style="filled",label="{Production|PK id : Int\lFK recipeId : Int\ldate : DateTime\loutlet : Int\lproduced : Int\lwasted : Int\lreason : String?\lunitCost : Decimal\lactiveSlot : Int?\ldeletedAt : DateTime?\ldeletedBy : Int?\ldeletionReason : String?\l}"];
+Invitation [shape=record,style="filled",label="{Invitation|PK id : Int\lUQ email : String\loutlet : Int\lUQ tokenHash : String\lcreatedAt : DateTime\lexpiresAt : DateTime\lusedAt : DateTime?\lrevokedAt : DateTime?\l}"];
+AuditLog [shape=record,style="filled",label="{AuditLog|PK id : Int\lactorId : Int\lactorName : String\laction : String\lentity : String\lentityId : Int\ldetails : Json\lcreatedAt : DateTime\l}"];
+Notification [shape=record,style="filled",label="{Notification|PK id : Int\lFK recipientId : Int\lFK orderId : Int\loutlet : Int\lstatus : OrderStatus\lcreatedAt : DateTime\lreadAt : DateTime?\l}"];
+User -> PasswordReset [label="1 : N\nuserId"];
+Recipe -> Ingredient [label="1 : N\nrecipeId"];
+Material -> Ingredient [label="1 : N\nmaterialId"];
+User -> Order [label="1 : N\nuserId"];
+Order -> OrderItem [label="1 : N\norderId"];
+Recipe -> OrderItem [label="1 : N\nrecipeId"];
+OrderItem -> OrderIngredientSnapshot [label="1 : N\norderItemId"];
+Recipe -> Production [label="1 : N\nrecipeId"];
+User -> Notification [label="1 : N\nrecipientId"];
+Order -> Notification [label="1 : N\norderId"];
+}
