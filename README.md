@@ -174,3 +174,13 @@ Ensure `.env`, generated client, node_modules, dist and any real passwords or pr
 ## User Management upgrade
 
 See `USER-MANAGEMENT.md` for the additive migration, installation and regression tests.
+
+
+## Project Documentation
+
+The complete system documentation is available in
+[docs/README.md](docs/README.md).
+
+It includes system requirements, architecture,
+database design, UML diagrams, API documentation,
+testing results, user manuals and deployment guidance.

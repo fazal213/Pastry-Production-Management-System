@@ -1,0 +1,19 @@
+sequenceDiagram
+actor C as Clerk
+participant API as Express
+participant DB as MySQL
+actor A as Administrator
+C->>API: POST /api/orders (items)
+API->>DB: Transaction: catalogue read, order, snapshots, audit, notifications
+DB-->>API: Commit
+API-->>C: Order PENDING
+A->>API: GET /api/notifications (poll)
+API-->>A: New order notification
+A->>API: PATCH /api/orders/:id/status (expectedStatus)
+API->>DB: Conditional update + audit + clerk notifications
+DB-->>API: Commit
+API-->>A: Updated order
+C->>API: GET /api/notifications (poll)
+API-->>C: Separate status event
+C->>API: POST /api/notifications/read (ids)
+API->>DB: Scoped readAt update
